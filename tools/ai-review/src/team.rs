@@ -376,7 +376,7 @@ async fn synthesize_batches(
             Ok(report) => completed.push((run.batch.id, report)),
             Err(error) => {
                 eprintln!(
-                    "warning: synthesis failed for review batch {}: {error}",
+                    "warning: synthesis failed for review batch {}: {error:#}",
                     run.batch.id
                 );
                 gaps.push(CoverageGap {
