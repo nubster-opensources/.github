@@ -64,7 +64,51 @@ struct Choice {
 
 #[derive(Deserialize)]
 struct ChoiceMessage {
-    content: String,
+    content: MessageContent,
+}
+
+/// Assistant message content, which the API returns either as one string or
+/// as a list of typed chunks.
+///
+/// A model that reasons before answering sends its reasoning as `thinking`
+/// chunks next to the `text` chunks of the answer. Reading only the string
+/// form made every such response fail to parse.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MessageContent {
+    Text(String),
+    Chunks(Vec<ContentChunk>),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ContentChunk {
+    Text {
+        text: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+impl MessageContent {
+    /// Returns the answer text, joining the text chunks in order and
+    /// dropping every other chunk kind.
+    fn into_text(self) -> anyhow::Result<String> {
+        match self {
+            Self::Text(text) => Ok(text),
+            Self::Chunks(chunks) => {
+                let texts: Vec<String> = chunks
+                    .into_iter()
+                    .filter_map(|chunk| match chunk {
+                        ContentChunk::Text { text } => Some(text),
+                        ContentChunk::Other => None,
+                    })
+                    .collect();
+                anyhow::ensure!(!texts.is_empty(), "Mistral returned no text content");
+                Ok(texts.concat())
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -666,8 +710,10 @@ async fn send_request_to(
                     .choices
                     .into_iter()
                     .next()
-                    .map(|choice| choice.message.content)
-                    .context("Mistral returned no choices");
+                    .context("Mistral returned no choices")?
+                    .message
+                    .content
+                    .into_text();
             }
             Ok(response) => {
                 let status = response.status();
@@ -841,6 +887,62 @@ mod tests {
             server.await.expect("test server joins"),
             MAX_REQUEST_ATTEMPTS
         );
+    }
+
+    fn parse_choice_content(response: &str) -> MessageContent {
+        let chat: ChatResponse = serde_json::from_str(response).expect("parse chat response");
+        chat.choices
+            .into_iter()
+            .next()
+            .expect("one choice")
+            .message
+            .content
+    }
+
+    #[test]
+    fn a_string_content_is_read_as_is() {
+        let content = parse_choice_content(r#"{"choices":[{"message":{"content":"{\"a\":1}"}}]}"#);
+        assert_eq!(content.into_text().expect("text"), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn a_chunked_content_keeps_only_its_text_chunks_in_order() {
+        let content = parse_choice_content(
+            r#"{"choices":[{"message":{"content":[
+                {"type":"thinking","thinking":[{"type":"text","text":"IGNORED"}]},
+                {"type":"text","text":"{\"a\":"},
+                {"type":"text","text":"1}"}
+            ]}}]}"#,
+        );
+        assert_eq!(content.into_text().expect("text"), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn a_chunked_content_without_text_is_an_error() {
+        let content = parse_choice_content(
+            r#"{"choices":[{"message":{"content":[
+                {"type":"thinking","thinking":[{"type":"text","text":"only thoughts"}]}
+            ]}}]}"#,
+        );
+        assert!(content.into_text().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_chunked_response_is_returned_as_its_text() {
+        const CHUNKED_RESPONSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"hmm\"}]},{\"type\":\"text\",\"text\":\"ok\"}]}}]}";
+        let (endpoint, server) = response_server(vec![CHUNKED_RESPONSE]).await;
+        let response = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .expect("a chunked content is accepted");
+
+        assert_eq!(response, "ok");
+        assert_eq!(server.await.expect("test server joins"), 1);
     }
 
     #[test]
