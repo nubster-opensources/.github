@@ -14,7 +14,12 @@ const MAX_DIFF_BYTES: usize = 20_000;
 /// Model used by the four specialist agents in team mode.
 pub(crate) const TEAM_AGENT_MODEL: &str = "codestral-latest";
 /// Model used by the synthesis step in team mode (stronger cross-report reasoning).
-pub(crate) const TEAM_SYNTH_MODEL: &str = "mistral-large-latest";
+///
+/// Pinned to a dated release rather than an alias: when `mistral-large-latest`
+/// moved to a model that reasons before answering, synthesis latency became
+/// erratic and batches timed out even under a 120 second bound. Mistral
+/// retires this release on 2027-04-30, so it must be replaced before then.
+pub(crate) const TEAM_SYNTH_MODEL: &str = "mistral-large-2512";
 /// Model used by the adversarial lenses in team mode.
 pub(crate) const TEAM_LENS_MODEL: &str = "codestral-latest";
 
@@ -654,5 +659,10 @@ mod tests {
         let message = synthesis_user_message(&diff, &[]);
         assert!(message.ends_with("TAIL_SENTINEL"));
         assert!(message.contains(&diff));
+    }
+
+    #[test]
+    fn the_synthesis_model_is_a_dated_release_not_an_alias() {
+        assert!(!TEAM_SYNTH_MODEL.ends_with("-latest"));
     }
 }
