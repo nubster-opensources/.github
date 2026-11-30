@@ -17,6 +17,14 @@ const RETRY_DELAY_MILLIS: u64 = 250;
 /// Maximum duration of one Mistral API request.
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Maximum duration of one synthesis request.
+///
+/// Synthesis reads every specialist report plus the whole batch diff and runs
+/// on the larger model, so it answers far slower than the other calls. Under
+/// the shared 30 second bound every synthesis timed out and the team review
+/// came back incomplete.
+pub(crate) const SYNTHESIS_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Model used by the four specialist agents in team mode.
 pub(crate) const TEAM_AGENT_MODEL: &str = "codestral-latest";
 /// Model used by the synthesis step in team mode (stronger cross-report reasoning).
@@ -330,7 +338,7 @@ async fn call_analysis_mode(
         temperature: 0.1,
     };
 
-    let raw = send_request(client, api_key, &request).await?;
+    let raw = send_request(client, api_key, &request, REQUEST_TIMEOUT).await?;
     let response: ReviewResponse =
         serde_json::from_str(&raw).context("failed to parse Mistral response as JSON")?;
 
@@ -404,7 +412,7 @@ pub async fn call_product(
         temperature: 0.3,
     };
 
-    let raw = send_request(client, api_key, &request).await?;
+    let raw = send_request(client, api_key, &request, REQUEST_TIMEOUT).await?;
     let parsed: DescribeResponse =
         serde_json::from_str(&raw).context("failed to parse Mistral product response")?;
 
@@ -438,7 +446,7 @@ pub async fn call_describe(
         temperature: 0.3,
     };
 
-    let raw = send_request(client, api_key, &request).await?;
+    let raw = send_request(client, api_key, &request, REQUEST_TIMEOUT).await?;
     let parsed: DescribeResponse =
         serde_json::from_str(&raw).context("failed to parse Mistral describe response")?;
 
@@ -570,7 +578,7 @@ pub async fn call_synthesis(
         temperature: 0.2,
     };
 
-    let raw = send_request(client, api_key, &request).await?;
+    let raw = send_request(client, api_key, &request, SYNTHESIS_REQUEST_TIMEOUT).await?;
     serde_json::from_str(&raw).context("failed to parse Mistral synthesis response")
 }
 
@@ -612,7 +620,7 @@ pub async fn call_lens(
         temperature: 0.0,
     };
 
-    let raw = send_request(client, api_key, &request).await?;
+    let raw = send_request(client, api_key, &request, REQUEST_TIMEOUT).await?;
     serde_json::from_str(&raw).context("failed to parse Mistral lens response")
 }
 
@@ -624,20 +632,27 @@ async fn send_request(
     client: &reqwest::Client,
     api_key: &str,
     request: &ChatRequest,
+    timeout: Duration,
 ) -> anyhow::Result<String> {
-    send_request_to(client, api_key, request, API_URL).await
+    send_request_to(client, api_key, request, API_URL, timeout).await
 }
 
+/// Sends one chat request, bounded by `timeout` per attempt.
+///
+/// The bound is set on the request rather than on the client, so it replaces
+/// the client default for this call only.
 async fn send_request_to(
     client: &reqwest::Client,
     api_key: &str,
     request: &ChatRequest,
     endpoint: &str,
+    timeout: Duration,
 ) -> anyhow::Result<String> {
     for attempt in 1..=MAX_REQUEST_ATTEMPTS {
         match client
             .post(endpoint)
             .bearer_auth(api_key)
+            .timeout(timeout)
             .json(request)
             .send()
             .await
@@ -668,7 +683,8 @@ async fn send_request_to(
             }
             Err(error) if attempt < MAX_REQUEST_ATTEMPTS => {
                 eprintln!(
-                    "warning: Mistral API request failed: {error}; retrying request {attempt}/{MAX_REQUEST_ATTEMPTS}"
+                    "warning: Mistral API request failed: {}; retrying request {attempt}/{MAX_REQUEST_ATTEMPTS}",
+                    describe_error_chain(&error)
                 );
                 wait_before_retry(attempt).await;
             }
@@ -677,6 +693,20 @@ async fn send_request_to(
     }
 
     unreachable!("the request loop either returns a response or an error")
+}
+
+/// Renders an error followed by every source beneath it.
+///
+/// A transport error displays only its outer message, so a timeout used to
+/// read as a bare "error sending request" with the actual cause hidden.
+fn describe_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut description = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let _ = write!(description, ": {cause}");
+        source = cause.source();
+    }
+    description
 }
 
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
@@ -705,6 +735,13 @@ mod tests {
     async fn response_server(
         responses: Vec<&'static str>,
     ) -> (String, tokio::task::JoinHandle<usize>) {
+        delayed_response_server(Duration::ZERO, responses).await
+    }
+
+    async fn delayed_response_server(
+        delay: Duration,
+        responses: Vec<&'static str>,
+    ) -> (String, tokio::task::JoinHandle<usize>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind test server");
@@ -719,6 +756,7 @@ mod tests {
                 };
                 let mut request = [0_u8; 4_096];
                 let _bytes_read = stream.read(&mut request).await.expect("read test request");
+                tokio::time::sleep(delay).await;
                 stream
                     .write_all(response.as_bytes())
                     .await
@@ -750,9 +788,15 @@ mod tests {
             SUCCESS_RESPONSE,
         ])
         .await;
-        let response = send_request_to(&reqwest::Client::new(), "key", &test_request(), &endpoint)
-            .await
-            .expect("retry succeeds");
+        let response = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .expect("retry succeeds");
 
         assert_eq!(response, "ok");
         assert_eq!(server.await.expect("test server joins"), 3);
@@ -762,8 +806,14 @@ mod tests {
     async fn does_not_retry_an_authentication_failure() {
         let (endpoint, server) =
             response_server(vec![UNAUTHORIZED_RESPONSE, SUCCESS_RESPONSE]).await;
-        let result =
-            send_request_to(&reqwest::Client::new(), "key", &test_request(), &endpoint).await;
+        let result = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            REQUEST_TIMEOUT,
+        )
+        .await;
 
         assert!(result.is_err());
         assert_eq!(server.await.expect("test server joins"), 1);
@@ -777,8 +827,14 @@ mod tests {
             SERVER_ERROR_RESPONSE,
         ])
         .await;
-        let result =
-            send_request_to(&reqwest::Client::new(), "key", &test_request(), &endpoint).await;
+        let result = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            REQUEST_TIMEOUT,
+        )
+        .await;
 
         assert!(result.is_err());
         assert_eq!(
@@ -804,5 +860,60 @@ mod tests {
         let message = synthesis_user_message(&diff, &[]);
         assert!(message.ends_with("TAIL_SENTINEL"));
         assert!(message.contains(&diff));
+    }
+
+    #[tokio::test]
+    async fn a_request_timeout_overrides_the_shorter_client_default() {
+        let (endpoint, server) =
+            delayed_response_server(Duration::from_millis(400), vec![SUCCESS_RESPONSE]).await;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .expect("build test client");
+        let response = send_request_to(
+            &client,
+            "key",
+            &test_request(),
+            &endpoint,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("the per request timeout leaves room for the slow response");
+
+        assert_eq!(response, "ok");
+        assert_eq!(server.await.expect("test server joins"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_request_names_the_timeout_as_its_cause() {
+        let (endpoint, _server) = delayed_response_server(
+            Duration::from_secs(1),
+            vec![SUCCESS_RESPONSE; MAX_REQUEST_ATTEMPTS],
+        )
+        .await;
+        let error = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            Duration::from_millis(100),
+        )
+        .await
+        .expect_err("every attempt outlives the request timeout");
+
+        assert!(format!("{error:#}").contains("timed out"));
+    }
+
+    #[test]
+    fn an_error_description_includes_every_source() {
+        let error = anyhow::anyhow!("operation timed out").context("error sending request");
+        let description = describe_error_chain(error.as_ref());
+
+        assert_eq!(description, "error sending request: operation timed out");
+    }
+
+    #[test]
+    fn synthesis_waits_longer_than_the_other_calls() {
+        assert!(SYNTHESIS_REQUEST_TIMEOUT > REQUEST_TIMEOUT);
     }
 }
