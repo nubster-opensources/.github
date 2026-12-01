@@ -98,23 +98,20 @@ Any other mode (`review`, `security`, `architecture`, `performance`,
 
 The review tool currently supports Rust 1.89, as declared by its package and
 verified by CI. Cargo is configured to prefer dependency versions compatible
-with that declaration during updates. The blocked Octocrab 0.54.1 proposal
-introduced this build dependency chain:
+with that declaration during updates.
 
-```text
-octocrab 0.54.1
-└── cargo_metadata 0.23.1
-    └── cargo-platform 0.3.3 (MSRV 1.91)
-```
+The tool reaches the GitHub REST API through its own small `reqwest` adapter
+(`tools/ai-review/src/github_http.rs`), the same client it already uses for
+Mistral. It used Octocrab until December 2026 and dropped it because Octocrab
+kept pulling crates the tool never needed:
 
-Cargo can select `cargo-platform` 0.3.2 for Rust 1.89, but Octocrab 0.48 and
-later also require `jsonwebtoken` 10 and a JWT crypto backend even though this
-tool authenticates with the workflow token and never signs GitHub App JWTs.
-RustCrypto introduces the unpatched RUSTSEC-2023-0071 advisory; AWS-LC requires
-an additional native toolchain and fails a clean Windows build without NASM.
+- `chrono`, declared unmaintained with no patched release (RUSTSEC-2026-0543);
+- a mandatory `jsonwebtoken` crypto backend, although the tool authenticates
+  with the workflow token and never signs GitHub App JWTs. RustCrypto brings
+  the unpatched RUSTSEC-2023-0071 advisory, and AWS-LC needs an extra native
+  toolchain (NASM on Windows).
 
-Octocrab 0.47.1 is therefore the newest acceptable target. It retains
-`jsonwebtoken` 9, supports Rust 1.73, and builds without either extra JWT
-backend. Default features are disabled, leaving only the HTTP client, Rustls,
-and request timeouts. The fleet floor is governed by the
-[fleet MSRV policy](docs/MSRV_POLICY.md), not by individual dependency updates.
+A test in `tools/ai-review/tests/workflow_policy.rs` fails if `octocrab`,
+`chrono` or `rsa` comes back into `Cargo.lock`. The fleet floor is governed by
+the [fleet MSRV policy](docs/MSRV_POLICY.md), not by individual dependency
+updates.

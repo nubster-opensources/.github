@@ -57,8 +57,9 @@ they must not delete, rename, or bypass `rust-toolchain.toml`.
 
 ## Blocked dependency decisions
 
-- `.github`: Octocrab 0.47.1 is retained. Newer lines force an unused JWT
-  backend with either an unpatched RSA advisory or an extra native toolchain.
+- `.github`: Octocrab is removed. It forced an unused JWT backend (an unpatched
+  RSA advisory or an extra native toolchain) and the unmaintained `chrono`; the
+  review tool calls the GitHub REST API through its own `reqwest` adapter.
 - `eidosdb`: proceed to redb 4.x on Rust 1.89, with an explicit redb v2-to-v3
   on-disk migration path.
 - `aerogram`: proceed to `cargo-deny-action` 2.1.1. Its container bootstrap
