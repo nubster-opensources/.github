@@ -15,7 +15,7 @@ pub async fn run_team(
     pr_number: u64,
 ) -> anyhow::Result<()> {
     println!("Fetching PR #{pr_number} diff for team review…");
-    let context = github::fetch_diff_context(&clients.octo, owner, repo, pr_number).await?;
+    let context = github::fetch_diff_context(&clients.github, owner, repo, pr_number).await?;
     if context.full.trim().is_empty() {
         return handle_empty_review_input(clients, owner, repo, pr_number, &context).await;
     }
@@ -26,9 +26,9 @@ pub async fn run_team(
         return Ok(());
     }
 
-    let head_sha = github::fetch_head_sha(&clients.octo, owner, repo, pr_number).await?;
+    let head_sha = github::fetch_head_sha(&clients.github, owner, repo, pr_number).await?;
     let head_files = github::GitHubHeadFiles {
-        octo: &clients.octo,
+        github: &clients.github,
         owner,
         repo,
         sha: &head_sha,
@@ -96,7 +96,7 @@ async fn publish_team_review(
     )?;
 
     println!("Upserting team comment…");
-    github::upsert_global_comment(&clients.octo, owner, repo, pr_number, &body, MARKER).await?;
+    github::upsert_global_comment(&clients.github, owner, repo, pr_number, &body, MARKER).await?;
 
     post_confirmed_inline(
         clients,
@@ -160,7 +160,7 @@ async fn publish_incomplete_review(
     coverage_gaps: &[CoverageGap],
 ) -> anyhow::Result<()> {
     let body = review::render_incomplete_team_comment(reason, coverage_gaps);
-    github::upsert_global_comment(&clients.octo, owner, repo, pr_number, &body, MARKER).await?;
+    github::upsert_global_comment(&clients.github, owner, repo, pr_number, &body, MARKER).await?;
     ensure_complete_review(true)
 }
 
@@ -201,7 +201,8 @@ async fn load_team_cache(
         .ok()
         .filter(|author| !author.trim().is_empty());
     let existing_comment = if let Some(author) = comment_author.as_deref() {
-        github::fetch_global_comment(&clients.octo, owner, repo, pr_number, MARKER, author).await?
+        github::fetch_global_comment(&clients.github, owner, repo, pr_number, MARKER, author)
+            .await?
     } else {
         None
     };

@@ -5,6 +5,7 @@
 mod batching;
 mod diff_context;
 mod github;
+mod github_http;
 mod head_file_source;
 mod language_model;
 mod mistral;
@@ -30,11 +31,10 @@ pub use types::{
 
 use anyhow::Context;
 use github::InlineComment;
-use octocrab::OctocrabBuilder;
 use types::Mode;
 
 struct Clients {
-    octo: octocrab::Octocrab,
+    github: github_http::GitHubHttp,
     github_token: String,
     mistral: std::sync::Arc<mistral_http::MistralHttp>,
 }
@@ -65,10 +65,7 @@ pub async fn run_from_env() -> anyhow::Result<()> {
     )?;
 
     let clients = Clients {
-        octo: OctocrabBuilder::default()
-            .personal_token(github_token.clone())
-            .build()
-            .context("failed to build Octocrab client")?,
+        github: github_http::GitHubHttp::new(github_token.clone())?,
         github_token,
         mistral: std::sync::Arc::new(mistral_http::MistralHttp::new(mistral_key)?),
     };
@@ -110,7 +107,7 @@ async fn run_analysis(
     let label = mode.display_label();
 
     println!("Fetching PR #{pr_number} diff…");
-    let ctx = github::fetch_diff_context(&clients.octo, owner, repo, pr_number).await?;
+    let ctx = github::fetch_diff_context(&clients.github, owner, repo, pr_number).await?;
     let diff = &ctx.full;
 
     if diff.trim().is_empty() {
@@ -134,14 +131,21 @@ async fn run_analysis(
     let global_body =
         review::render_global_comment(&response, ctx.file_count, model, truncated, marker, label);
     println!("Upserting global comment…");
-    github::upsert_global_comment(&clients.octo, owner, repo, pr_number, &global_body, marker)
-        .await?;
+    github::upsert_global_comment(
+        &clients.github,
+        owner,
+        repo,
+        pr_number,
+        &global_body,
+        marker,
+    )
+    .await?;
 
     let inline: Vec<_> = review::inline_findings(&response)
         .into_iter()
         .filter(|finding| ctx.line_is_added_at(&finding.file, finding.line) == Some(true))
         .collect();
-    let head_sha = github::fetch_head_sha(&clients.octo, owner, repo, pr_number).await?;
+    let head_sha = github::fetch_head_sha(&clients.github, owner, repo, pr_number).await?;
     let comments: Vec<InlineComment> = inline
         .into_iter()
         .map(|f| InlineComment {
@@ -178,7 +182,7 @@ async fn run_product(
     let label = Mode::Product.display_label();
 
     println!("Fetching PR #{pr_number} diff for product review…");
-    let (diff, _) = github::fetch_diff(&clients.octo, owner, repo, pr_number).await?;
+    let (diff, _) = github::fetch_diff(&clients.github, owner, repo, pr_number).await?;
 
     if diff.trim().is_empty() {
         println!("Empty diff: nothing to review.");
@@ -190,7 +194,7 @@ async fn run_product(
 
     let full_body = format!("{marker}\n{body}");
     println!("Upserting product comment…");
-    github::upsert_global_comment(&clients.octo, owner, repo, pr_number, &full_body, marker)
+    github::upsert_global_comment(&clients.github, owner, repo, pr_number, &full_body, marker)
         .await?;
 
     println!("{label} complete.");
@@ -203,7 +207,7 @@ async fn run_describe(
     repo: &str,
     pr_number: u64,
 ) -> anyhow::Result<()> {
-    let current_body = github::fetch_pr_body(&clients.octo, owner, repo, pr_number).await?;
+    let current_body = github::fetch_pr_body(&clients.github, owner, repo, pr_number).await?;
     let is_empty = current_body.trim().is_empty() || current_body.trim().starts_with("<!--");
 
     if !is_empty {
@@ -212,14 +216,14 @@ async fn run_describe(
     }
 
     println!("Fetching PR #{pr_number} diff for description…");
-    let (diff, _) = github::fetch_diff(&clients.octo, owner, repo, pr_number).await?;
+    let (diff, _) = github::fetch_diff(&clients.github, owner, repo, pr_number).await?;
 
     let model = Mode::Describe.mistral_model();
     println!("Calling Mistral ({model})…");
     let generated_body = mistral::call_describe(clients.mistral.as_ref(), model, &diff).await?;
 
     println!("Updating PR body…");
-    github::update_pr_body(&clients.octo, owner, repo, pr_number, &generated_body).await?;
+    github::update_pr_body(&clients.github, owner, repo, pr_number, &generated_body).await?;
 
     println!("Description generated.");
     Ok(())

@@ -13,7 +13,7 @@ pub trait LanguageModel: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send;
 }
 
-/// What a model call is for. Never sent over the wire: it lets a substitute model route its answers.
+/// What a model call is for. Never sent over the wire: it lets an adapter bound the call and a substitute model route its answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallPurpose {
     /// Single-pass review analysis of a batch.

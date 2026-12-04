@@ -1,11 +1,12 @@
 //! Mistral chat-completion adapter for the language model port.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use anyhow::Context;
 use serde::Deserialize;
 
-use crate::language_model::{ChatRequest, LanguageModel};
+use crate::language_model::{CallPurpose, ChatRequest, LanguageModel};
 
 const API_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 const MAX_REQUEST_ATTEMPTS: usize = 3;
@@ -13,6 +14,14 @@ const RETRY_DELAY_MILLIS: u64 = 250;
 
 /// Maximum duration of one Mistral API request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum duration of one synthesis request.
+///
+/// Synthesis reads every specialist report plus the whole batch diff and runs
+/// on the larger model, so it answers far slower than the other calls. Under
+/// the shared 30 second bound every synthesis timed out and the team review
+/// came back incomplete.
+const SYNTHESIS_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Mistral chat-completion API adapter for the [`LanguageModel`] port.
 pub struct MistralHttp {
@@ -42,7 +51,26 @@ impl MistralHttp {
 
 impl LanguageModel for MistralHttp {
     async fn complete(&self, request: &ChatRequest) -> anyhow::Result<String> {
-        send_request_to(&self.client, &self.api_key, request, &self.endpoint).await
+        send_request_to(
+            &self.client,
+            &self.api_key,
+            request,
+            &self.endpoint,
+            request_timeout(request.purpose),
+        )
+        .await
+    }
+}
+
+/// Returns how long one request made for `purpose` may last.
+fn request_timeout(purpose: CallPurpose) -> Duration {
+    match purpose {
+        CallPurpose::Synthesis => SYNTHESIS_REQUEST_TIMEOUT,
+        CallPurpose::Analysis
+        | CallPurpose::Agent(_)
+        | CallPurpose::Lens(_)
+        | CallPurpose::Product
+        | CallPurpose::Describe => REQUEST_TIMEOUT,
     }
 }
 
@@ -58,19 +86,69 @@ struct Choice {
 
 #[derive(Deserialize)]
 struct ChoiceMessage {
-    content: String,
+    content: MessageContent,
 }
 
+/// Assistant message content, which the API returns either as one string or
+/// as a list of typed chunks.
+///
+/// A model that reasons before answering sends its reasoning as `thinking`
+/// chunks next to the `text` chunks of the answer. Reading only the string
+/// form made every such response fail to parse.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MessageContent {
+    Text(String),
+    Chunks(Vec<ContentChunk>),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ContentChunk {
+    Text {
+        text: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+impl MessageContent {
+    /// Returns the answer text, joining the text chunks in order and
+    /// dropping every other chunk kind.
+    fn into_text(self) -> anyhow::Result<String> {
+        match self {
+            Self::Text(text) => Ok(text),
+            Self::Chunks(chunks) => {
+                let texts: Vec<String> = chunks
+                    .into_iter()
+                    .filter_map(|chunk| match chunk {
+                        ContentChunk::Text { text } => Some(text),
+                        ContentChunk::Other => None,
+                    })
+                    .collect();
+                anyhow::ensure!(!texts.is_empty(), "Mistral returned no text content");
+                Ok(texts.concat())
+            }
+        }
+    }
+}
+
+/// Sends one chat request, bounded by `timeout` per attempt.
+///
+/// The bound is set on the request rather than on the client, so it replaces
+/// the client default for this call only.
 async fn send_request_to(
     client: &reqwest::Client,
     api_key: &str,
     request: &ChatRequest,
     endpoint: &str,
+    timeout: Duration,
 ) -> anyhow::Result<String> {
     for attempt in 1..=MAX_REQUEST_ATTEMPTS {
         match client
             .post(endpoint)
             .bearer_auth(api_key)
+            .timeout(timeout)
             .json(request)
             .send()
             .await
@@ -84,8 +162,10 @@ async fn send_request_to(
                     .choices
                     .into_iter()
                     .next()
-                    .map(|choice| choice.message.content)
-                    .context("Mistral returned no choices");
+                    .context("Mistral returned no choices")?
+                    .message
+                    .content
+                    .into_text();
             }
             Ok(response) => {
                 let status = response.status();
@@ -101,7 +181,8 @@ async fn send_request_to(
             }
             Err(error) if attempt < MAX_REQUEST_ATTEMPTS => {
                 eprintln!(
-                    "warning: Mistral API request failed: {error}; retrying request {attempt}/{MAX_REQUEST_ATTEMPTS}"
+                    "warning: Mistral API request failed: {}; retrying request {attempt}/{MAX_REQUEST_ATTEMPTS}",
+                    describe_error_chain(&error)
                 );
                 wait_before_retry(attempt).await;
             }
@@ -110,6 +191,20 @@ async fn send_request_to(
     }
 
     unreachable!("the request loop either returns a response or an error")
+}
+
+/// Renders an error followed by every source beneath it.
+///
+/// A transport error displays only its outer message, so a timeout used to
+/// read as a bare "error sending request" with the actual cause hidden.
+fn describe_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut description = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let _ = write!(description, ": {cause}");
+        source = cause.source();
+    }
+    description
 }
 
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
@@ -124,7 +219,8 @@ async fn wait_before_retry(attempt: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::language_model::{CallPurpose, ResponseFormat};
+    use crate::language_model::ResponseFormat;
+    use crate::types::{Agent, Lens};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -137,6 +233,13 @@ mod tests {
         "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
     async fn response_server(
+        responses: Vec<&'static str>,
+    ) -> (String, tokio::task::JoinHandle<usize>) {
+        delayed_response_server(Duration::ZERO, responses).await
+    }
+
+    async fn delayed_response_server(
+        delay: Duration,
         responses: Vec<&'static str>,
     ) -> (String, tokio::task::JoinHandle<usize>) {
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -153,6 +256,7 @@ mod tests {
                 };
                 let mut request = [0_u8; 4_096];
                 let _bytes_read = stream.read(&mut request).await.expect("read test request");
+                tokio::time::sleep(delay).await;
                 stream
                     .write_all(response.as_bytes())
                     .await
@@ -185,9 +289,15 @@ mod tests {
             SUCCESS_RESPONSE,
         ])
         .await;
-        let response = send_request_to(&reqwest::Client::new(), "key", &test_request(), &endpoint)
-            .await
-            .expect("retry succeeds");
+        let response = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .expect("retry succeeds");
 
         assert_eq!(response, "ok");
         assert_eq!(server.await.expect("test server joins"), 3);
@@ -197,8 +307,14 @@ mod tests {
     async fn does_not_retry_an_authentication_failure() {
         let (endpoint, server) =
             response_server(vec![UNAUTHORIZED_RESPONSE, SUCCESS_RESPONSE]).await;
-        let result =
-            send_request_to(&reqwest::Client::new(), "key", &test_request(), &endpoint).await;
+        let result = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            REQUEST_TIMEOUT,
+        )
+        .await;
 
         assert!(result.is_err());
         assert_eq!(server.await.expect("test server joins"), 1);
@@ -212,8 +328,14 @@ mod tests {
             SERVER_ERROR_RESPONSE,
         ])
         .await;
-        let result =
-            send_request_to(&reqwest::Client::new(), "key", &test_request(), &endpoint).await;
+        let result = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            REQUEST_TIMEOUT,
+        )
+        .await;
 
         assert!(result.is_err());
         assert_eq!(
@@ -230,5 +352,129 @@ mod tests {
         ));
         assert!(!is_retryable_status(reqwest::StatusCode::UNAUTHORIZED));
         assert!(!is_retryable_status(reqwest::StatusCode::BAD_REQUEST));
+    }
+
+    fn parse_choice_content(response: &str) -> MessageContent {
+        let chat: ChatResponse = serde_json::from_str(response).expect("parse chat response");
+        chat.choices
+            .into_iter()
+            .next()
+            .expect("one choice")
+            .message
+            .content
+    }
+
+    #[test]
+    fn a_string_content_is_read_as_is() {
+        let content = parse_choice_content(r#"{"choices":[{"message":{"content":"{\"a\":1}"}}]}"#);
+        assert_eq!(content.into_text().expect("text"), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn a_chunked_content_keeps_only_its_text_chunks_in_order() {
+        let content = parse_choice_content(
+            r#"{"choices":[{"message":{"content":[
+                {"type":"thinking","thinking":[{"type":"text","text":"IGNORED"}]},
+                {"type":"text","text":"{\"a\":"},
+                {"type":"text","text":"1}"}
+            ]}}]}"#,
+        );
+        assert_eq!(content.into_text().expect("text"), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn a_chunked_content_without_text_is_an_error() {
+        let content = parse_choice_content(
+            r#"{"choices":[{"message":{"content":[
+                {"type":"thinking","thinking":[{"type":"text","text":"only thoughts"}]}
+            ]}}]}"#,
+        );
+        assert!(content.into_text().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_chunked_response_is_returned_as_its_text() {
+        const CHUNKED_RESPONSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"choices\":[{\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"hmm\"}]},{\"type\":\"text\",\"text\":\"ok\"}]}}]}";
+        let (endpoint, server) = response_server(vec![CHUNKED_RESPONSE]).await;
+        let response = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            REQUEST_TIMEOUT,
+        )
+        .await
+        .expect("a chunked content is accepted");
+
+        assert_eq!(response, "ok");
+        assert_eq!(server.await.expect("test server joins"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_timeout_overrides_the_shorter_client_default() {
+        let (endpoint, server) =
+            delayed_response_server(Duration::from_millis(400), vec![SUCCESS_RESPONSE]).await;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .expect("build test client");
+        let response = send_request_to(
+            &client,
+            "key",
+            &test_request(),
+            &endpoint,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("the per request timeout leaves room for the slow response");
+
+        assert_eq!(response, "ok");
+        assert_eq!(server.await.expect("test server joins"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_request_names_the_timeout_as_its_cause() {
+        let (endpoint, _server) = delayed_response_server(
+            Duration::from_secs(1),
+            vec![SUCCESS_RESPONSE; MAX_REQUEST_ATTEMPTS],
+        )
+        .await;
+        let error = send_request_to(
+            &reqwest::Client::new(),
+            "key",
+            &test_request(),
+            &endpoint,
+            Duration::from_millis(100),
+        )
+        .await
+        .expect_err("every attempt outlives the request timeout");
+
+        assert!(format!("{error:#}").contains("timed out"));
+    }
+
+    #[test]
+    fn an_error_description_includes_every_source() {
+        let error = anyhow::anyhow!("operation timed out").context("error sending request");
+        let description = describe_error_chain(error.as_ref());
+
+        assert_eq!(description, "error sending request: operation timed out");
+    }
+
+    #[test]
+    fn synthesis_waits_longer_than_the_other_calls() {
+        assert!(SYNTHESIS_REQUEST_TIMEOUT > REQUEST_TIMEOUT);
+        assert_eq!(
+            request_timeout(CallPurpose::Synthesis),
+            SYNTHESIS_REQUEST_TIMEOUT
+        );
+        for purpose in [
+            CallPurpose::Analysis,
+            CallPurpose::Agent(Agent::Security),
+            CallPurpose::Lens(Lens::RealImpact),
+            CallPurpose::Product,
+            CallPurpose::Describe,
+        ] {
+            assert_eq!(request_timeout(purpose), REQUEST_TIMEOUT);
+        }
     }
 }
