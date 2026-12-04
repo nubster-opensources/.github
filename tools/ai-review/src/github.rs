@@ -3,9 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use crate::github_http::{GitHubHttp, PullRequestFile};
 use anyhow::Context;
-use octocrab::models::repos::{DiffEntry, DiffEntryStatus};
-use octocrab::Octocrab;
 
 use crate::batching::{build_review_batches, DEFAULT_BATCH_BYTES, DEFAULT_MAX_BATCHES};
 use crate::head_file_source::HeadFileSource;
@@ -208,31 +207,26 @@ fn head_window(content: &str, line: u32, radius: u32) -> String {
 
 /// Returns the PR diff as a [`DiffContext`] (concatenated view plus per-file map).
 pub async fn fetch_diff_context(
-    octo: &Octocrab,
+    github: &GitHubHttp,
     owner: &str,
     repo: &str,
     pr_number: u64,
 ) -> anyhow::Result<DiffContext> {
-    let pulls = octo.pulls(owner, repo);
-    let expected_file_count = pulls
-        .get(pr_number)
+    let expected_file_count = github
+        .pull_request(owner, repo, pr_number)
         .await
         .context("failed to get PR file count")?
         .changed_files;
-    let first_page = pulls
-        .list_files(pr_number)
+    let entries = github
+        .pull_request_files(owner, repo, pr_number)
         .await
         .context("failed to list PR files")?;
-    let entries = octo
-        .all_pages(first_page)
-        .await
-        .context("failed to fetch every PR files page")?;
 
     build_diff_context(entries, expected_file_count)
 }
 
 fn build_diff_context(
-    entries: Vec<DiffEntry>,
+    entries: Vec<PullRequestFile>,
     expected_file_count: Option<u64>,
 ) -> anyhow::Result<DiffContext> {
     let expected_file_count = expected_file_count
@@ -243,7 +237,7 @@ fn build_diff_context(
     DiffContext::from_changed_files(files, expected_file_count)
 }
 
-fn changed_file(entry: DiffEntry) -> ChangedFile {
+fn changed_file(entry: PullRequestFile) -> ChangedFile {
     let patch = entry
         .patch
         .filter(|patch| !patch.is_empty())
@@ -263,39 +257,38 @@ fn changed_file(entry: DiffEntry) -> ChangedFile {
     }
 }
 
-fn changed_file_status(status: &DiffEntryStatus) -> ChangedFileStatus {
+fn changed_file_status(status: &str) -> ChangedFileStatus {
     match status {
-        DiffEntryStatus::Added => ChangedFileStatus::Added,
-        DiffEntryStatus::Removed => ChangedFileStatus::Removed,
-        DiffEntryStatus::Modified => ChangedFileStatus::Modified,
-        DiffEntryStatus::Renamed => ChangedFileStatus::Renamed,
-        DiffEntryStatus::Copied => ChangedFileStatus::Copied,
-        DiffEntryStatus::Unchanged => ChangedFileStatus::Unchanged,
+        "added" => ChangedFileStatus::Added,
+        "removed" => ChangedFileStatus::Removed,
+        "modified" => ChangedFileStatus::Modified,
+        "renamed" => ChangedFileStatus::Renamed,
+        "copied" => ChangedFileStatus::Copied,
+        "unchanged" => ChangedFileStatus::Unchanged,
         _ => ChangedFileStatus::Changed,
     }
 }
 
 /// Returns (concatenated diff as string, number of changed files).
 pub async fn fetch_diff(
-    octo: &Octocrab,
+    github: &GitHubHttp,
     owner: &str,
     repo: &str,
     pr_number: u64,
 ) -> anyhow::Result<(String, usize)> {
-    let ctx = fetch_diff_context(octo, owner, repo, pr_number).await?;
+    let ctx = fetch_diff_context(github, owner, repo, pr_number).await?;
     Ok((ctx.full, ctx.file_count))
 }
 
 /// Returns the current PR body (empty string if None).
 pub async fn fetch_pr_body(
-    octo: &Octocrab,
+    github: &GitHubHttp,
     owner: &str,
     repo: &str,
     pr_number: u64,
 ) -> anyhow::Result<String> {
-    let pr = octo
-        .pulls(owner, repo)
-        .get(pr_number)
+    let pr = github
+        .pull_request(owner, repo, pr_number)
         .await
         .context("failed to get PR info")?;
 
@@ -304,14 +297,13 @@ pub async fn fetch_pr_body(
 
 /// Returns the head SHA of the PR (needed for inline review comments).
 pub async fn fetch_head_sha(
-    octo: &Octocrab,
+    github: &GitHubHttp,
     owner: &str,
     repo: &str,
     pr_number: u64,
 ) -> anyhow::Result<String> {
-    let pr = octo
-        .pulls(owner, repo)
-        .get(pr_number)
+    let pr = github
+        .pull_request(owner, repo, pr_number)
         .await
         .context("failed to get PR head SHA")?;
 
@@ -323,30 +315,21 @@ pub async fn fetch_head_sha(
 /// submodule). A missing path surfaces as an `Err`; callers that want a missing
 /// file to be a no-op should treat the error as a skip.
 pub async fn fetch_head_file(
-    octo: &Octocrab,
+    github: &GitHubHttp,
     owner: &str,
     repo: &str,
     path: &str,
     sha: &str,
 ) -> anyhow::Result<Option<String>> {
-    let contents = octo
-        .repos(owner, repo)
-        .get_content()
-        .path(path)
-        .r#ref(sha)
-        .send()
+    github
+        .file_content(owner, repo, path, sha)
         .await
-        .context("failed to fetch head file content")?;
-    Ok(contents
-        .items
-        .into_iter()
-        .next()
-        .and_then(|item| item.decoded_content()))
+        .context("failed to fetch head file content")
 }
 
 /// Reads head file contents from GitHub at a fixed commit.
 pub(crate) struct GitHubHeadFiles<'a> {
-    pub octo: &'a Octocrab,
+    pub github: &'a GitHubHttp,
     pub owner: &'a str,
     pub repo: &'a str,
     pub sha: &'a str,
@@ -354,30 +337,23 @@ pub(crate) struct GitHubHeadFiles<'a> {
 
 impl HeadFileSource for GitHubHeadFiles<'_> {
     async fn read(&self, path: &str) -> anyhow::Result<Option<String>> {
-        fetch_head_file(self.octo, self.owner, self.repo, path, self.sha).await
+        fetch_head_file(self.github, self.owner, self.repo, path, self.sha).await
     }
 }
 
 /// Upsert the global bot comment (edit if marker found, create otherwise).
 pub async fn upsert_global_comment(
-    octo: &Octocrab,
+    github: &GitHubHttp,
     owner: &str,
     repo: &str,
     pr_number: u64,
     body: &str,
     marker: &str,
 ) -> anyhow::Result<()> {
-    let first_page = octo
-        .issues(owner, repo)
-        .list_comments(pr_number)
-        .per_page(100)
-        .send()
+    let comments = github
+        .issue_comments(owner, repo, pr_number)
         .await
         .context("failed to list PR comments")?;
-    let comments = octo
-        .all_pages(first_page)
-        .await
-        .context("failed to fetch every PR comment page")?;
 
     let trusted_author = std::env::var("AI_REVIEW_COMMENT_AUTHOR")
         .ok()
@@ -386,7 +362,7 @@ pub async fn upsert_global_comment(
         .iter()
         .find(|comment| {
             is_trusted_global_comment(
-                &comment.user.login,
+                comment.author_login(),
                 comment.body.as_deref(),
                 marker,
                 trusted_author.as_deref(),
@@ -395,13 +371,13 @@ pub async fn upsert_global_comment(
         .map(|comment| comment.id);
 
     if let Some(comment_id) = existing_id {
-        octo.issues(owner, repo)
-            .update_comment(comment_id, body)
+        github
+            .update_issue_comment(owner, repo, comment_id, body)
             .await
             .context("failed to update bot comment")?;
     } else {
-        octo.issues(owner, repo)
-            .create_comment(pr_number, body)
+        github
+            .create_issue_comment(owner, repo, pr_number, body)
             .await
             .context("failed to create bot comment")?;
     }
@@ -411,29 +387,22 @@ pub async fn upsert_global_comment(
 
 /// Returns the existing global bot comment containing `marker`, if any.
 pub async fn fetch_global_comment(
-    octo: &Octocrab,
+    github: &GitHubHttp,
     owner: &str,
     repo: &str,
     pr_number: u64,
     marker: &str,
     author_login: &str,
 ) -> anyhow::Result<Option<String>> {
-    let first_page = octo
-        .issues(owner, repo)
-        .list_comments(pr_number)
-        .per_page(100)
-        .send()
+    let comments = github
+        .issue_comments(owner, repo, pr_number)
         .await
         .context("failed to list PR comments")?;
-    let comments = octo
-        .all_pages(first_page)
-        .await
-        .context("failed to fetch every PR comment page")?;
     Ok(comments
         .into_iter()
         .find(|comment| {
             is_trusted_global_comment(
-                &comment.user.login,
+                comment.author_login(),
                 comment.body.as_deref(),
                 marker,
                 Some(author_login),
@@ -712,16 +681,14 @@ fn stable_inline_hash(parts: &[&[u8]], line: Option<u32>) -> u64 {
 
 /// Update the PR description body.
 pub async fn update_pr_body(
-    octo: &Octocrab,
+    github: &GitHubHttp,
     owner: &str,
     repo: &str,
     pr_number: u64,
     body: &str,
 ) -> anyhow::Result<()> {
-    octo.pulls(owner, repo)
-        .update(pr_number)
-        .body(body.to_owned())
-        .send()
+    github
+        .update_pull_request_body(owner, repo, pr_number, body)
         .await
         .context("failed to update PR body")?;
     Ok(())
@@ -929,7 +896,7 @@ mod tests {
 
     #[test]
     fn builds_context_for_all_thirty_one_files() {
-        let entries: Vec<DiffEntry> = (0..31)
+        let entries: Vec<PullRequestFile> = (0..31)
             .map(|index| {
                 serde_json::from_value(serde_json::json!({
                     "sha": format!("sha-{index}"),
@@ -943,7 +910,7 @@ mod tests {
                     "contents_url": format!("https://api.github.test/file{index}"),
                     "patch": "@@ -0,0 +1 @@\n+new"
                 }))
-                .expect("valid DiffEntry fixture")
+                .expect("valid PullRequestFile fixture")
             })
             .collect();
         let ctx = build_diff_context(entries, Some(31)).expect("context");
@@ -960,7 +927,7 @@ mod tests {
 
     #[test]
     fn preserves_rename_metadata_and_marks_empty_patches_missing() {
-        let entry: DiffEntry = serde_json::from_value(serde_json::json!({
+        let entry: PullRequestFile = serde_json::from_value(serde_json::json!({
             "sha": "sha",
             "filename": "src/new.rs",
             "previous_filename": "src/old.rs",
@@ -983,7 +950,7 @@ mod tests {
 
     #[test]
     fn records_a_gap_when_github_returns_fewer_files_than_reported() {
-        let entries: Vec<DiffEntry> = (0..3)
+        let entries: Vec<PullRequestFile> = (0..3)
             .map(|index| {
                 serde_json::from_value(serde_json::json!({
                     "sha": format!("sha-{index}"),
@@ -1036,34 +1003,34 @@ mod tests {
             "number": 7,
             "head": {"ref": "feature", "sha": "head"},
             "base": {"ref": "main", "sha": "base"},
-            "changed_files": 31
+            "changed_files": 101
         })
         .to_string();
-        let first_body = serde_json::to_string(&(0..30).map(entry).collect::<Vec<_>>())
+        let first_body = serde_json::to_string(&(0..100).map(entry).collect::<Vec<_>>())
             .expect("first page JSON");
-        let second_body = serde_json::to_string(&vec![entry(30)]).expect("second page JSON");
+        let second_body = serde_json::to_string(&vec![entry(100)]).expect("second page JSON");
+        let expected_request_lines = [
+            "GET /repos/owner/repo/pulls/7 ",
+            "GET /repos/owner/repo/pulls/7/files?per_page=100&page=1 ",
+            "GET /repos/owner/repo/pulls/7/files?per_page=100&page=2 ",
+        ];
         let server = tokio::spawn(async move {
-            for (index, body) in [pr_body, first_body, second_body].into_iter().enumerate() {
+            for (expected, body) in
+                expected_request_lines
+                    .into_iter()
+                    .zip([pr_body, first_body, second_body])
+            {
                 let (mut socket, _) = listener.accept().await.expect("accept request");
                 let mut request = vec![0_u8; 4096];
                 let read = socket.read(&mut request).await.expect("read request");
-                let request = String::from_utf8_lossy(&request[..read]);
-                if index == 0 {
-                    assert!(request.starts_with("GET /repos/owner/repo/pulls/7 "));
-                } else if index == 1 {
-                    assert!(request.starts_with("GET /repos/owner/repo/pulls/7/files"));
-                } else {
-                    assert!(request.starts_with("GET /repos/owner/repo/pulls/7/files?page=2"));
-                }
-                let link = if index == 1 {
-                    format!(
-                        "Link: <http://{address}/repos/owner/repo/pulls/7/files?page=2>; rel=\"next\"\r\n"
-                    )
-                } else {
-                    String::new()
-                };
+                let request = String::from_utf8_lossy(&request[..read]).to_ascii_lowercase();
+                assert!(
+                    request.starts_with(&expected.to_ascii_lowercase()),
+                    "unexpected request: {request}"
+                );
+                assert!(request.contains("authorization: bearer token\r\n"));
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{link}Connection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 socket
@@ -1073,18 +1040,16 @@ mod tests {
             }
         });
 
-        let octo = octocrab::OctocrabBuilder::new()
-            .base_uri(format!("http://{address}"))
-            .expect("base URI")
-            .build()
-            .expect("Octocrab");
-        let ctx = fetch_diff_context(&octo, "owner", "repo", 7)
+        let github = GitHubHttp::with_api_base(&format!("http://{address}"), "token".to_string())
+            .expect("client");
+        let ctx = fetch_diff_context(&github, "owner", "repo", 7)
             .await
             .expect("all pages");
         server.await.expect("server task");
 
-        assert_eq!(ctx.file_count, 31);
-        assert!(ctx.files.iter().any(|file| file.path == "src/file30.rs"));
+        assert_eq!(ctx.file_count, 101);
+        assert_eq!(ctx.files.len(), 101);
+        assert!(ctx.files.iter().any(|file| file.path == "src/file100.rs"));
     }
 
     #[test]

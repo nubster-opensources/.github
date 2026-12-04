@@ -93,8 +93,23 @@ fn dependency_updates_respect_the_declared_msrv() {
 
     assert!(cargo_config.contains("incompatible-rust-versions = \"fallback\""));
     assert!(manifest.contains("rust-version = \"1.89\""));
-    assert!(manifest.contains("octocrab   = { version = \"0.54\""));
     assert!(manifest.contains("default-features = false"));
-    assert!(!manifest.contains("jwt-rust-crypto"));
-    assert!(manifest.contains("jwt-aws-lc-rs"));
+}
+
+#[test]
+fn the_github_client_pulls_no_unmaintained_or_vulnerable_crate() {
+    let manifest = read_repository_file("tools/ai-review/Cargo.toml");
+    let lockfile = read_repository_file("Cargo.lock");
+
+    // GitHub is reached through the in-house reqwest adapter: octocrab pulled
+    // `chrono` (RUSTSEC-2026-0543, unmaintained) and, through its JWT backends,
+    // either `rsa` (RUSTSEC-2023-0071) or a native crypto build.
+    assert!(!manifest.contains("octocrab"));
+    for banned in ["octocrab", "chrono", "rsa"] {
+        let entry = format!("name = \"{banned}\"");
+        assert!(
+            !lockfile.lines().any(|line| line.trim_end() == entry),
+            "{banned} is back in Cargo.lock"
+        );
+    }
 }
