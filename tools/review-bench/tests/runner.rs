@@ -95,7 +95,45 @@ async fn a_contested_finding_does_not_count() {
     )
     .await
     .expect("complete run");
-    assert!(findings.is_empty());
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].1.contested);
+}
+
+#[tokio::test]
+async fn a_contested_finding_is_traced_but_does_not_score() {
+    let score = run_bench(
+        &model(ONE_FINDING, true, false),
+        &[case(vec![panic_bug()])],
+        1,
+        0,
+    )
+    .await
+    .expect("score");
+    assert_eq!(score.median_found, 0);
+    assert_eq!(score.median_false_alerts, 0);
+    let (case_id, traces) = &score.runs[0].traces[0];
+    assert_eq!(case_id, "case-a");
+    assert_eq!(traces.len(), 1);
+    assert!(!traces[0].confirmed);
+    assert!(traces[0]
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("not reachable")));
+    assert_eq!(traces[0].message, "init may panic");
+}
+
+#[tokio::test]
+async fn a_confirmed_finding_is_traced_as_kept() {
+    let score = run_bench(
+        &model(ONE_FINDING, false, false),
+        &[case(vec![panic_bug()])],
+        1,
+        0,
+    )
+    .await
+    .expect("score");
+    assert_eq!(score.median_found, 1);
+    assert!(score.runs[0].traces[0].1[0].confirmed);
 }
 
 #[tokio::test]

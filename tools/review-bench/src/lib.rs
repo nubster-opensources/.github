@@ -4,6 +4,7 @@
 
 pub mod baseline;
 pub mod case;
+pub mod finding_trace;
 pub mod fixture_head_files;
 pub mod matching;
 pub mod outcome;

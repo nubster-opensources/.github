@@ -93,7 +93,7 @@ async fn main() -> ExitCode {
         }
     };
     let result = run_bench(&model, &cases, arguments.runs, baseline.window).await;
-    let (summary, code) = render_outcome(result, &baseline, &model.usage());
+    let (summary, code) = render_outcome(result, &baseline, &cases, &model.usage());
     println!("{summary}");
     append_to_step_summary(&summary);
     ExitCode::from(code)

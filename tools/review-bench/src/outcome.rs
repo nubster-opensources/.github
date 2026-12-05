@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::baseline::{compare, Baseline, GateVerdict};
-use crate::report::{render_summary, render_usage};
+use crate::case::BenchCase;
+use crate::report::{render_findings, render_summary, render_usage};
 use crate::runner::{BenchError, BenchScore};
 
 /// Exit code of a run that is a regression.
@@ -21,6 +22,7 @@ const EXIT_NOT_JUDGED: u8 = 2;
 pub fn render_outcome(
     result: Result<BenchScore, BenchError>,
     baseline: &Baseline,
+    cases: &[BenchCase],
     usage: &BTreeMap<String, ai_review::TokenUsage>,
 ) -> (String, u8) {
     match result {
@@ -38,8 +40,9 @@ pub fn render_outcome(
                 GateVerdict::Pass | GateVerdict::Improved { .. } => 0,
             };
             let text = format!(
-                "{}\n{}",
+                "{}\n{}\n{}",
                 render_summary(&score, baseline, &verdict),
+                render_findings(&score, cases),
                 render_usage(usage)
             );
             (text, code)
@@ -90,7 +93,7 @@ mod tests {
 
     #[test]
     fn a_failed_measure_states_its_reason_and_the_usage_and_exits_with_two() {
-        let (text, code) = render_outcome(Err(BenchError::NoCase), &baseline(), &usage());
+        let (text, code) = render_outcome(Err(BenchError::NoCase), &baseline(), &[], &usage());
 
         assert_eq!(code, 2);
         assert!(text.starts_with("not measured: "));
@@ -101,7 +104,7 @@ mod tests {
 
     #[test]
     fn a_measure_prints_the_summary_then_the_usage() {
-        let (text, code) = render_outcome(Ok(score(10, 4)), &baseline(), &usage());
+        let (text, code) = render_outcome(Ok(score(10, 4)), &baseline(), &[], &usage());
 
         assert_eq!(code, 0);
         assert!(text.contains("Verdict: pass"));
@@ -111,7 +114,7 @@ mod tests {
 
     #[test]
     fn an_improvement_exits_with_zero() {
-        let (text, code) = render_outcome(Ok(score(11, 4)), &baseline(), &usage());
+        let (text, code) = render_outcome(Ok(score(11, 4)), &baseline(), &[], &usage());
 
         assert_eq!(code, 0);
         assert!(text.contains("improved"));
@@ -119,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_regression_exits_with_one() {
-        let (text, code) = render_outcome(Ok(score(8, 4)), &baseline(), &usage());
+        let (text, code) = render_outcome(Ok(score(8, 4)), &baseline(), &[], &usage());
 
         assert_eq!(code, 1);
         assert!(text.contains("regression"));
@@ -129,7 +132,7 @@ mod tests {
     fn a_changed_corpus_exits_with_two() {
         let mut changed = score(10, 4);
         changed.cases = 6;
-        let (text, code) = render_outcome(Ok(changed), &baseline(), &usage());
+        let (text, code) = render_outcome(Ok(changed), &baseline(), &[], &usage());
 
         assert_eq!(code, 2);
         assert!(text.contains("corpus changed"));
@@ -141,9 +144,49 @@ mod tests {
             calibrated: false,
             ..baseline()
         };
-        let (text, code) = render_outcome(Ok(score(10, 50)), &uncalibrated, &usage());
+        let (text, code) = render_outcome(Ok(score(10, 50)), &uncalibrated, &[], &usage());
 
         assert_eq!(code, 2);
         assert!(text.contains("never been measured"));
+    }
+
+    #[test]
+    fn a_measure_prints_the_summary_then_the_findings_then_the_usage() {
+        use crate::case::{BenchCase, CaseOrigin};
+        use crate::finding_trace::FindingTrace;
+        use crate::runner::RunScore;
+        use std::collections::HashMap;
+
+        let case = BenchCase {
+            id: "case-a".to_string(),
+            origin: CaseOrigin::Injected,
+            files: Vec::new(),
+            head_files: HashMap::new(),
+            expected_bugs: Vec::new(),
+        };
+        let mut measured = score(10, 4);
+        measured.runs = vec![RunScore {
+            per_case: Vec::new(),
+            found: 10,
+            false_alerts: 4,
+            traces: vec![(
+                "case-a".to_string(),
+                vec![FindingTrace {
+                    file: "src/lib.rs".to_string(),
+                    line: 3,
+                    confirmed: false,
+                    reasons: vec!["not reachable".to_string()],
+                    message: "init may panic".to_string(),
+                }],
+            )],
+        }];
+        let (text, _) = render_outcome(Ok(measured), &baseline(), &[case], &usage());
+
+        assert!(text.contains("init may panic"));
+        assert!(text.contains("not reachable"));
+        let verdict = text.find("Verdict").unwrap();
+        let findings = text.find("Findings per case and run").unwrap();
+        let tokens = text.find("### Token usage").unwrap();
+        assert!(verdict < findings && findings < tokens);
     }
 }
