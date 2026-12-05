@@ -487,4 +487,87 @@ mod tests {
             assert_eq!(request_timeout(purpose), REQUEST_TIMEOUT);
         }
     }
+
+    fn adapter_for(endpoint: String) -> MistralHttp {
+        MistralHttp {
+            client: reqwest::Client::new(),
+            api_key: "key".to_string(),
+            endpoint,
+            usage: UsageLedger::default(),
+        }
+    }
+
+    fn response_with_body(body: &str) -> &'static str {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        response.leak()
+    }
+
+    const BODY_WITH_USAGE: &str = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5,\"total_tokens\":17}}";
+
+    #[tokio::test]
+    async fn a_response_reporting_usage_is_recorded_for_the_requested_model() {
+        let (endpoint, _server) = response_server(vec![response_with_body(BODY_WITH_USAGE)]).await;
+        let adapter = adapter_for(endpoint);
+
+        adapter
+            .complete(&test_request())
+            .await
+            .expect("the call succeeds");
+
+        let usage = adapter.usage()["test"];
+        assert_eq!(usage.calls, 1);
+        assert_eq!(usage.prompt_tokens, 12);
+        assert_eq!(usage.completion_tokens, 5);
+    }
+
+    #[tokio::test]
+    async fn a_response_without_usage_is_counted_as_missing() {
+        let (endpoint, _server) = response_server(vec![SUCCESS_RESPONSE]).await;
+        let adapter = adapter_for(endpoint);
+
+        adapter
+            .complete(&test_request())
+            .await
+            .expect("the call succeeds");
+
+        let usage = adapter.usage()["test"];
+        assert_eq!(usage.calls_without_usage, 1);
+        assert_eq!(usage.calls, 0);
+    }
+
+    #[tokio::test]
+    async fn failed_attempts_before_a_success_are_not_counted() {
+        let (endpoint, _server) = response_server(vec![
+            SERVER_ERROR_RESPONSE,
+            response_with_body(BODY_WITH_USAGE),
+        ])
+        .await;
+        let adapter = adapter_for(endpoint);
+
+        adapter
+            .complete(&test_request())
+            .await
+            .expect("the retry succeeds");
+
+        assert_eq!(adapter.usage()["test"].calls, 1);
+    }
+
+    #[tokio::test]
+    async fn a_call_that_never_succeeds_records_no_usage() {
+        let (endpoint, _server) = response_server(vec![
+            SERVER_ERROR_RESPONSE,
+            SERVER_ERROR_RESPONSE,
+            SERVER_ERROR_RESPONSE,
+        ])
+        .await;
+        let adapter = adapter_for(endpoint);
+
+        let result = adapter.complete(&test_request()).await;
+
+        assert!(result.is_err());
+        assert!(adapter.usage().is_empty());
+    }
 }

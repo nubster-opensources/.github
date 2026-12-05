@@ -177,4 +177,59 @@ mod tests {
         ));
         assert!(summary.contains("cases = 4"));
     }
+
+    fn usage_of(
+        calls: u64,
+        calls_without_usage: u64,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+    ) -> ai_review::TokenUsage {
+        ai_review::TokenUsage {
+            calls,
+            calls_without_usage,
+            prompt_tokens,
+            completion_tokens,
+        }
+    }
+
+    #[test]
+    fn an_empty_usage_map_says_no_call_was_recorded() {
+        let rendered = render_usage(&std::collections::BTreeMap::new());
+        assert!(rendered.contains("no call recorded"));
+    }
+
+    #[test]
+    fn usage_is_rendered_as_a_table_with_a_total_row() {
+        let mut usage = std::collections::BTreeMap::new();
+        usage.insert("mistral-small-2506".to_string(), usage_of(10, 0, 1200, 300));
+        usage.insert("mistral-large-2512".to_string(), usage_of(2, 0, 800, 100));
+        let rendered = render_usage(&usage);
+
+        assert!(rendered.contains("### Token usage"));
+        assert!(rendered.contains(
+            "| Model | Calls | Calls without usage | Prompt tokens | Completion tokens |"
+        ));
+        let large = rendered
+            .find("| mistral-large-2512 | 2 | 0 | 800 | 100 |")
+            .expect("large model row");
+        let small = rendered
+            .find("| mistral-small-2506 | 10 | 0 | 1200 | 300 |")
+            .expect("small model row");
+        assert!(large < small);
+        assert!(rendered.contains("| **Total** | 12 | 0 | 2000 | 400 |"));
+        assert!(!rendered.contains("reported no usage"));
+    }
+
+    #[test]
+    fn a_model_with_calls_lacking_usage_triggers_a_lower_bound_note() {
+        let mut usage = std::collections::BTreeMap::new();
+        usage.insert("m".to_string(), usage_of(3, 2, 30, 6));
+        let rendered = render_usage(&usage);
+
+        let note = rendered
+            .lines()
+            .find(|line| line.contains("reported no usage"))
+            .expect("a note about missing usage");
+        assert!(note.contains("lower bound"));
+    }
 }

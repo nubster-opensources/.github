@@ -48,3 +48,65 @@ impl UsageLedger {
             .unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_twice_sums_calls_and_tokens() {
+        let ledger = UsageLedger::default();
+        ledger.record("m", Some((12, 5)));
+        ledger.record("m", Some((12, 5)));
+
+        let usage = ledger.snapshot()["m"];
+        assert_eq!(usage.calls, 2);
+        assert_eq!(usage.prompt_tokens, 24);
+        assert_eq!(usage.completion_tokens, 10);
+        assert_eq!(usage.calls_without_usage, 0);
+    }
+
+    #[test]
+    fn a_call_without_usage_only_raises_the_missing_counter() {
+        let ledger = UsageLedger::default();
+        ledger.record("m", Some((3, 4)));
+        ledger.record("m", None);
+
+        let usage = ledger.snapshot()["m"];
+        assert_eq!(usage.calls_without_usage, 1);
+        assert_eq!(usage.calls, 1);
+        assert_eq!(usage.prompt_tokens, 3);
+        assert_eq!(usage.completion_tokens, 4);
+    }
+
+    #[test]
+    fn two_models_stay_separate_in_the_snapshot() {
+        let ledger = UsageLedger::default();
+        ledger.record("small", Some((1, 2)));
+        ledger.record("large", Some((10, 20)));
+
+        let snapshot = ledger.snapshot();
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot["small"].prompt_tokens, 1);
+        assert_eq!(snapshot["large"].completion_tokens, 20);
+    }
+
+    #[test]
+    fn concurrent_recording_loses_no_call() {
+        let ledger = UsageLedger::default();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..100 {
+                        ledger.record("m", Some((1, 2)));
+                    }
+                });
+            }
+        });
+
+        let usage = ledger.snapshot()["m"];
+        assert_eq!(usage.calls, 800);
+        assert_eq!(usage.prompt_tokens, 800);
+        assert_eq!(usage.completion_tokens, 1600);
+    }
+}
