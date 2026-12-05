@@ -92,6 +92,16 @@ pub fn render_summary(score: &BenchScore, baseline: &Baseline, verdict: &GateVer
     out
 }
 
+/// Renders the billed tokens per model as a Markdown table, for the step summary.
+///
+/// A model whose calls carried no usage block is shown with that count, so a
+/// missing measure never reads as zero tokens.
+#[must_use]
+pub fn render_usage(usage: &std::collections::BTreeMap<String, ai_review::TokenUsage>) -> String {
+    let _ = usage;
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

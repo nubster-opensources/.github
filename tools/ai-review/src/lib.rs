@@ -17,6 +17,7 @@ mod team_review;
 #[cfg(test)]
 mod test_support;
 mod text;
+mod token_usage;
 mod types;
 
 pub use diff_context::DiffContext;
@@ -24,6 +25,7 @@ pub use head_file_source::HeadFileSource;
 pub use language_model::{CallPurpose, ChatRequest, LanguageModel, Message};
 pub use mistral_http::MistralHttp;
 pub use team_review::{run_team_review, TeamOutcome, TeamReview, TeamReviewInput};
+pub use token_usage::TokenUsage;
 pub use types::{
     Agent, Category, ChangedFile, ChangedFileStatus, CoverageGap, CoverageGapKind, FindingVerdict,
     Lens, PatchAvailability, ReviewPriority, Severity, SynthFinding, Verdict,

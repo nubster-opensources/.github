@@ -1,5 +1,6 @@
 //! Mistral chat-completion adapter for the language model port.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -7,6 +8,7 @@ use anyhow::Context;
 use serde::Deserialize;
 
 use crate::language_model::{CallPurpose, ChatRequest, LanguageModel};
+use crate::token_usage::{TokenUsage, UsageLedger};
 
 const API_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 const MAX_REQUEST_ATTEMPTS: usize = 3;
@@ -28,9 +30,16 @@ pub struct MistralHttp {
     client: reqwest::Client,
     api_key: String,
     endpoint: String,
+    usage: UsageLedger,
 }
 
 impl MistralHttp {
+    /// Returns the tokens billed so far, keyed by requested model.
+    #[must_use]
+    pub fn usage(&self) -> BTreeMap<String, TokenUsage> {
+        self.usage.snapshot()
+    }
+
     /// Builds the adapter with the production endpoint and request timeout.
     ///
     /// # Errors
@@ -45,6 +54,7 @@ impl MistralHttp {
             client,
             api_key,
             endpoint: API_URL.to_string(),
+            usage: UsageLedger::default(),
         })
     }
 }
