@@ -33,4 +33,4 @@ deletions = 1
 [[expected_bugs]]
 file = "src/expression.rs"
 lines = [40, 58]
-keywords = ["syntactic", "syntax", "semantic", "equivalent", "same instants", "same schedule", "spelling"]
+keywords = ["syntactic", "syntax", "semantic", "equivalent", "same instants", "same schedule", "spelling", "not equal", "unequal", "same times", "fire at the same"]

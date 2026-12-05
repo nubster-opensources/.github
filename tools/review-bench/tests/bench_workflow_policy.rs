@@ -93,25 +93,56 @@ fn the_benchmark_command_targets_the_committed_corpus_and_baseline() {
     assert!(workflow.contains("--baseline bench/baseline.toml"));
 }
 
+/// Splits the workflow into the text before its first step and one text per step.
+fn split_steps(workflow: &str) -> (String, Vec<String>) {
+    let mut preamble = String::new();
+    let mut steps: Vec<String> = Vec::new();
+    for line in workflow.lines() {
+        if line.starts_with("      - ") {
+            steps.push(String::new());
+        }
+        let target = steps.last_mut().unwrap_or(&mut preamble);
+        target.push_str(line);
+        target.push('\n');
+    }
+    (preamble, steps)
+}
+
 #[test]
 fn every_cargo_invocation_uses_the_lockfile() {
     let workflow = read_workflow();
 
-    assert!(workflow.contains("--locked"));
+    let invocations: Vec<&str> = workflow
+        .lines()
+        .filter(|line| line.contains("cargo build") || line.contains("cargo run"))
+        .collect();
+    assert!(!invocations.is_empty(), "the workflow never invokes cargo");
+    for invocation in invocations {
+        assert!(
+            invocation.contains("--locked"),
+            "cargo runs without the lockfile: {invocation}"
+        );
+    }
 }
 
 #[test]
-fn the_build_runs_before_the_api_key_appears_in_the_workflow() {
+fn the_api_key_is_never_in_the_environment_of_a_step_that_compiles() {
     let workflow = read_workflow();
+    let (preamble, steps) = split_steps(&workflow);
 
-    let build = workflow
-        .find("cargo build")
-        .expect("the workflow builds the bench");
-    let secret = workflow
-        .find("secrets.MISTRAL_API_KEY")
-        .expect("the workflow passes the API key");
     assert!(
-        build < secret,
-        "the key must not be in the environment while the code compiles"
+        !preamble.contains("MISTRAL_API_KEY"),
+        "the key must not be set at the workflow or job level"
     );
+    let keyed_steps: Vec<&String> = steps
+        .iter()
+        .filter(|step| step.contains("MISTRAL_API_KEY"))
+        .collect();
+    assert!(!keyed_steps.is_empty(), "no step receives the API key");
+    for step in keyed_steps {
+        assert!(
+            !step.contains("cargo "),
+            "the key must not be in the environment while the code compiles:\n{step}"
+        );
+    }
 }
