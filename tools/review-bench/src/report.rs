@@ -98,8 +98,51 @@ pub fn render_summary(score: &BenchScore, baseline: &Baseline, verdict: &GateVer
 /// missing measure never reads as zero tokens.
 #[must_use]
 pub fn render_usage(usage: &std::collections::BTreeMap<String, ai_review::TokenUsage>) -> String {
-    let _ = usage;
-    String::new()
+    let mut out = String::from(
+        "### Token usage
+
+",
+    );
+    if usage.is_empty() {
+        out.push_str(
+            "no call recorded
+",
+        );
+        return out;
+    }
+    let _ = writeln!(
+        out,
+        "| Model | Calls | Calls without usage | Prompt tokens | Completion tokens |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    let mut total = ai_review::TokenUsage::default();
+    for (model, tokens) in usage {
+        let _ = writeln!(
+            out,
+            "| {model} | {} | {} | {} | {} |",
+            tokens.calls,
+            tokens.calls_without_usage,
+            tokens.prompt_tokens,
+            tokens.completion_tokens
+        );
+        total.calls += tokens.calls;
+        total.calls_without_usage += tokens.calls_without_usage;
+        total.prompt_tokens += tokens.prompt_tokens;
+        total.completion_tokens += tokens.completion_tokens;
+    }
+    let _ = writeln!(
+        out,
+        "| **Total** | {} | {} | {} | {} |",
+        total.calls, total.calls_without_usage, total.prompt_tokens, total.completion_tokens
+    );
+    if total.calls_without_usage > 0 {
+        out.push_str(
+            "
+Some calls reported no usage: the totals above are a lower bound of the billed tokens.
+",
+        );
+    }
+    out
 }
 
 #[cfg(test)]

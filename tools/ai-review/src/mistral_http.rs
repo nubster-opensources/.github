@@ -65,6 +65,7 @@ impl LanguageModel for MistralHttp {
             &self.client,
             &self.api_key,
             request,
+            &self.usage,
             &self.endpoint,
             request_timeout(request.purpose),
         )
@@ -87,6 +88,14 @@ fn request_timeout(purpose: CallPurpose) -> Duration {
 #[derive(Deserialize)]
 struct ChatResponse {
     choices: Vec<Choice>,
+    #[serde(default)]
+    usage: Option<ResponseUsage>,
+}
+
+#[derive(Deserialize)]
+struct ResponseUsage {
+    prompt_tokens: u64,
+    completion_tokens: u64,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +160,7 @@ async fn send_request_to(
     client: &reqwest::Client,
     api_key: &str,
     request: &ChatRequest,
+    ledger: &UsageLedger,
     endpoint: &str,
     timeout: Duration,
 ) -> anyhow::Result<String> {
@@ -164,10 +174,20 @@ async fn send_request_to(
             .await
         {
             Ok(response) if response.status().is_success() => {
-                let chat: ChatResponse = response
-                    .json()
-                    .await
-                    .context("failed to parse Mistral API response")?;
+                // A success is billed even when its body cannot be read, so the
+                // call is recorded without usage rather than dropped in silence.
+                let chat: ChatResponse = match response.json().await {
+                    Ok(chat) => chat,
+                    Err(error) => {
+                        ledger.record(&request.model, None);
+                        return Err(error).context("failed to parse Mistral API response");
+                    }
+                };
+                ledger.record(
+                    &request.model,
+                    chat.usage
+                        .map(|usage| (usage.prompt_tokens, usage.completion_tokens)),
+                );
                 return chat
                     .choices
                     .into_iter()
@@ -303,6 +323,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             REQUEST_TIMEOUT,
         )
@@ -321,6 +342,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             REQUEST_TIMEOUT,
         )
@@ -342,6 +364,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             REQUEST_TIMEOUT,
         )
@@ -410,6 +433,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             REQUEST_TIMEOUT,
         )
@@ -432,6 +456,7 @@ mod tests {
             &client,
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             Duration::from_secs(5),
         )
@@ -453,6 +478,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             Duration::from_millis(100),
         )
@@ -521,6 +547,24 @@ mod tests {
         assert_eq!(usage.calls, 1);
         assert_eq!(usage.prompt_tokens, 12);
         assert_eq!(usage.completion_tokens, 5);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_success_is_counted_as_a_call_without_usage() {
+        let (endpoint, _server) = response_server(vec![response_with_body("not json")]).await;
+        let adapter = adapter_for(endpoint);
+
+        adapter
+            .complete(&test_request())
+            .await
+            .expect_err("an unreadable body is an error");
+
+        let usage = adapter.usage()["test"];
+        assert_eq!(
+            usage.calls_without_usage, 1,
+            "the billed call stays visible"
+        );
+        assert_eq!(usage.calls, 0);
     }
 
     #[tokio::test]

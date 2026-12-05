@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ai_review::MistralHttp;
 use review_bench::baseline::{compare, Baseline, GateVerdict};
 use review_bench::case::load_cases;
-use review_bench::report::render_summary;
+use review_bench::report::{render_summary, render_usage};
 use review_bench::runner::run_bench;
 
 const USAGE: &str = "usage: review-bench --cases <dir> --baseline <file> [--runs N]";
@@ -96,11 +96,18 @@ async fn main() -> ExitCode {
         Ok(score) => score,
         Err(error) => {
             eprintln!("{error}");
+            let usage = render_usage(&model.usage());
+            println!("{usage}");
+            append_to_step_summary(&usage);
             return ExitCode::from(MEASURE_IMPOSSIBLE);
         }
     };
     let verdict = compare(&score, &baseline);
-    let summary = render_summary(&score, &baseline, &verdict);
+    let summary = format!(
+        "{}\n{}",
+        render_summary(&score, &baseline, &verdict),
+        render_usage(&model.usage())
+    );
     println!("{summary}");
     append_to_step_summary(&summary);
     match verdict {

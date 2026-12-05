@@ -30,13 +30,20 @@ impl UsageLedger {
     ///
     /// `usage` holds the prompt and completion tokens the response reported,
     /// or `None` when the response carried no usage block.
-    #[allow(
-        dead_code,
-        reason = "wired into the Mistral adapter in the Building step"
-    )]
     pub fn record(&self, model: &str, usage: Option<(u64, u64)>) {
-        let _ = (model, usage);
-        drop(self.totals.lock());
+        let mut totals = self
+            .totals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = totals.entry(model.to_string()).or_default();
+        match usage {
+            Some((prompt, completion)) => {
+                entry.calls = entry.calls.saturating_add(1);
+                entry.prompt_tokens = entry.prompt_tokens.saturating_add(prompt);
+                entry.completion_tokens = entry.completion_tokens.saturating_add(completion);
+            }
+            None => entry.calls_without_usage = entry.calls_without_usage.saturating_add(1),
+        }
     }
 
     /// Returns the totals recorded so far, keyed by requested model.
@@ -44,8 +51,8 @@ impl UsageLedger {
     pub fn snapshot(&self) -> BTreeMap<String, TokenUsage> {
         self.totals
             .lock()
-            .map(|totals| totals.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
