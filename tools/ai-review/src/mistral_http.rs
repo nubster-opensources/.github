@@ -88,14 +88,20 @@ fn request_timeout(purpose: CallPurpose) -> Duration {
 #[derive(Deserialize)]
 struct ChatResponse {
     choices: Vec<Choice>,
+    /// Kept as raw JSON so a malformed block never fails the whole response.
     #[serde(default)]
-    usage: Option<ResponseUsage>,
+    usage: Option<serde_json::Value>,
 }
 
-#[derive(Deserialize)]
-struct ResponseUsage {
-    prompt_tokens: u64,
-    completion_tokens: u64,
+/// Extracts the prompt and completion tokens from a raw usage block.
+///
+/// Returns `None` unless both counts are present as unsigned integers, so a
+/// malformed block is counted as missing instead of failing a billed call.
+fn read_usage(usage: Option<&serde_json::Value>) -> Option<(u64, u64)> {
+    let usage = usage?;
+    let prompt = usage.get("prompt_tokens")?.as_u64()?;
+    let completion = usage.get("completion_tokens")?.as_u64()?;
+    Some((prompt, completion))
 }
 
 #[derive(Deserialize)]
@@ -183,11 +189,7 @@ async fn send_request_to(
                         return Err(error).context("failed to parse Mistral API response");
                     }
                 };
-                ledger.record(
-                    &request.model,
-                    chat.usage
-                        .map(|usage| (usage.prompt_tokens, usage.completion_tokens)),
-                );
+                ledger.record(&request.model, read_usage(chat.usage.as_ref()));
                 return chat
                     .choices
                     .into_iter()
@@ -580,6 +582,46 @@ mod tests {
         let usage = adapter.usage()["test"];
         assert_eq!(usage.calls_without_usage, 1);
         assert_eq!(usage.calls, 0);
+    }
+
+    async fn assert_malformed_usage_is_tolerated(usage_json: &str) {
+        let body = format!(
+            "{{\"choices\":[{{\"message\":{{\"content\":\"ok\"}}}}],\"usage\":{usage_json}}}"
+        );
+        let (endpoint, _server) = response_server(vec![response_with_body(&body)]).await;
+        let adapter = adapter_for(endpoint);
+
+        let text = adapter
+            .complete(&test_request())
+            .await
+            .expect("a malformed usage block never fails the call");
+
+        assert_eq!(text, "ok");
+        let usage = adapter.usage()["test"];
+        assert_eq!(usage.calls_without_usage, 1);
+        assert_eq!(usage.calls, 0);
+    }
+
+    #[tokio::test]
+    async fn a_usage_block_missing_a_field_is_counted_as_missing() {
+        assert_malformed_usage_is_tolerated("{\"prompt_tokens\":12}").await;
+    }
+
+    #[tokio::test]
+    async fn a_usage_block_with_a_null_field_is_counted_as_missing() {
+        assert_malformed_usage_is_tolerated("{\"prompt_tokens\":12,\"completion_tokens\":null}")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_usage_block_with_a_non_integer_field_is_counted_as_missing() {
+        assert_malformed_usage_is_tolerated("{\"prompt_tokens\":\"12\",\"completion_tokens\":5}")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_usage_block_of_another_type_is_counted_as_missing() {
+        assert_malformed_usage_is_tolerated("[1,2]").await;
     }
 
     #[tokio::test]
