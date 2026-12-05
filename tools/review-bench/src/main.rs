@@ -6,9 +6,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use ai_review::MistralHttp;
-use review_bench::baseline::{compare, Baseline, GateVerdict};
+use review_bench::baseline::Baseline;
 use review_bench::case::load_cases;
-use review_bench::report::{render_summary, render_usage};
+use review_bench::outcome::render_outcome;
 use review_bench::runner::run_bench;
 
 const USAGE: &str = "usage: review-bench --cases <dir> --baseline <file> [--runs N]";
@@ -92,27 +92,9 @@ async fn main() -> ExitCode {
             return ExitCode::from(MEASURE_IMPOSSIBLE);
         }
     };
-    let score = match run_bench(&model, &cases, arguments.runs, baseline.window).await {
-        Ok(score) => score,
-        Err(error) => {
-            eprintln!("{error}");
-            let usage = render_usage(&model.usage());
-            println!("{usage}");
-            append_to_step_summary(&usage);
-            return ExitCode::from(MEASURE_IMPOSSIBLE);
-        }
-    };
-    let verdict = compare(&score, &baseline);
-    let summary = format!(
-        "{}\n{}",
-        render_summary(&score, &baseline, &verdict),
-        render_usage(&model.usage())
-    );
+    let result = run_bench(&model, &cases, arguments.runs, baseline.window).await;
+    let (summary, code) = render_outcome(result, &baseline, &model.usage());
     println!("{summary}");
     append_to_step_summary(&summary);
-    match verdict {
-        GateVerdict::Regression { .. } => ExitCode::from(1),
-        GateVerdict::CorpusChanged { .. } => ExitCode::from(MEASURE_IMPOSSIBLE),
-        GateVerdict::Pass | GateVerdict::Improved { .. } => ExitCode::SUCCESS,
-    }
+    ExitCode::from(code)
 }

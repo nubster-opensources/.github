@@ -32,6 +32,9 @@ pub fn render_summary(score: &BenchScore, baseline: &Baseline, verdict: &GateVer
         } => format!(
             "Verdict: corpus changed: {actual_cases} cases / {actual_bugs} expected bugs, baseline has {expected_cases} cases / {expected_bugs} expected bugs"
         ),
+        GateVerdict::NotCalibrated { .. } => {
+            "Verdict: not calibrated: the baseline has never been measured, commit the suggested baseline below once the numbers are accepted".to_string()
+        }
         GateVerdict::Regression {
             found_drop,
             false_alert_rise,
@@ -80,8 +83,9 @@ pub fn render_summary(score: &BenchScore, baseline: &Baseline, verdict: &GateVer
         }
         out.push('\n');
     }
-    if let GateVerdict::Improved { suggested } | GateVerdict::CorpusChanged { suggested, .. } =
-        verdict
+    if let GateVerdict::Improved { suggested }
+    | GateVerdict::CorpusChanged { suggested, .. }
+    | GateVerdict::NotCalibrated { suggested } = verdict
     {
         let _ = write!(
             out,
@@ -98,16 +102,9 @@ pub fn render_summary(score: &BenchScore, baseline: &Baseline, verdict: &GateVer
 /// missing measure never reads as zero tokens.
 #[must_use]
 pub fn render_usage(usage: &std::collections::BTreeMap<String, ai_review::TokenUsage>) -> String {
-    let mut out = String::from(
-        "### Token usage
-
-",
-    );
+    let mut out = String::from("### Token usage\n\n");
     if usage.is_empty() {
-        out.push_str(
-            "no call recorded
-",
-        );
+        out.push_str("no call recorded\n");
         return out;
     }
     let _ = writeln!(
@@ -125,10 +122,14 @@ pub fn render_usage(usage: &std::collections::BTreeMap<String, ai_review::TokenU
             tokens.prompt_tokens,
             tokens.completion_tokens
         );
-        total.calls += tokens.calls;
-        total.calls_without_usage += tokens.calls_without_usage;
-        total.prompt_tokens += tokens.prompt_tokens;
-        total.completion_tokens += tokens.completion_tokens;
+        total.calls = total.calls.saturating_add(tokens.calls);
+        total.calls_without_usage = total
+            .calls_without_usage
+            .saturating_add(tokens.calls_without_usage);
+        total.prompt_tokens = total.prompt_tokens.saturating_add(tokens.prompt_tokens);
+        total.completion_tokens = total
+            .completion_tokens
+            .saturating_add(tokens.completion_tokens);
     }
     let _ = writeln!(
         out,
@@ -137,9 +138,7 @@ pub fn render_usage(usage: &std::collections::BTreeMap<String, ai_review::TokenU
     );
     if total.calls_without_usage > 0 {
         out.push_str(
-            "
-Some calls reported no usage: the totals above are a lower bound of the billed tokens.
-",
+            "\nSome calls reported no usage: the totals above are a lower bound of the billed tokens.\n",
         );
     }
     out
@@ -183,6 +182,7 @@ mod tests {
             false_alerts: 2,
             found_drop_tolerance: 2,
             false_alert_rise_tolerance: 3,
+            calibrated: true,
         };
         let summary = render_summary(&score, &baseline, &GateVerdict::Pass);
         assert!(summary.contains("case-a"));
@@ -211,6 +211,7 @@ mod tests {
             false_alerts: 2,
             found_drop_tolerance: 2,
             false_alert_rise_tolerance: 3,
+            calibrated: true,
         };
         let verdict = crate::baseline::compare(&score, &baseline);
         assert!(matches!(verdict, GateVerdict::CorpusChanged { .. }));
@@ -219,6 +220,46 @@ mod tests {
             "corpus changed: 4 cases / 9 expected bugs, baseline has 1 cases / 2 expected bugs"
         ));
         assert!(summary.contains("cases = 4"));
+    }
+
+    #[test]
+    fn an_uncalibrated_baseline_is_rendered_with_the_block_to_commit() {
+        let score = BenchScore {
+            runs: Vec::new(),
+            median_found: 4,
+            median_false_alerts: 50,
+            cases: 1,
+            expected_bugs: 2,
+        };
+        let baseline = Baseline {
+            window: 3,
+            cases: 1,
+            expected_bugs: 2,
+            found: 0,
+            false_alerts: 0,
+            found_drop_tolerance: 2,
+            false_alert_rise_tolerance: 3,
+            calibrated: false,
+        };
+        let verdict = crate::baseline::compare(&score, &baseline);
+        let summary = render_summary(&score, &baseline, &verdict);
+
+        assert!(summary.contains("never been measured"));
+        assert!(summary.contains("commit"));
+        assert!(summary.contains("Suggested baseline:"));
+        assert!(summary.contains("false_alerts = 50"));
+        assert!(summary.contains("calibrated = true"));
+    }
+
+    #[test]
+    fn usage_totals_saturate_instead_of_overflowing() {
+        let mut usage = std::collections::BTreeMap::new();
+        usage.insert("a".to_string(), usage_of(1, 1, u64::MAX, u64::MAX));
+        usage.insert("b".to_string(), usage_of(1, 1, 5, 5));
+        let rendered = render_usage(&usage);
+
+        let max = u64::MAX;
+        assert!(rendered.contains(&format!("| **Total** | 2 | 2 | {max} | {max} |")));
     }
 
     fn usage_of(

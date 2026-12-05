@@ -35,9 +35,12 @@ jobs:
         with:
           toolchain: "1.89.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build the bench
+        run: cargo build --release --locked -p review-bench
       # A pull request without the key (fork, Dependabot) fails as "not
-      # measured": a missing measure never counts as a pass.
+      # measured": a missing measure never counts as a pass. The key is only
+      # in the environment of this step, never while the code compiles.
       - name: Run the bench
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-        run: cargo run --release --locked -p review-bench -- --cases bench/cases --baseline bench/baseline.toml
+        run: ./target/release/review-bench --cases bench/cases --baseline bench/baseline.toml

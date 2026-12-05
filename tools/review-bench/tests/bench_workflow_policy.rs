@@ -92,3 +92,26 @@ fn the_benchmark_command_targets_the_committed_corpus_and_baseline() {
     assert!(workflow.contains("--cases bench/cases"));
     assert!(workflow.contains("--baseline bench/baseline.toml"));
 }
+
+#[test]
+fn every_cargo_invocation_uses_the_lockfile() {
+    let workflow = read_workflow();
+
+    assert!(workflow.contains("--locked"));
+}
+
+#[test]
+fn the_build_runs_before_the_api_key_appears_in_the_workflow() {
+    let workflow = read_workflow();
+
+    let build = workflow
+        .find("cargo build")
+        .expect("the workflow builds the bench");
+    let secret = workflow
+        .find("secrets.MISTRAL_API_KEY")
+        .expect("the workflow passes the API key");
+    assert!(
+        build < secret,
+        "the key must not be in the environment while the code compiles"
+    );
+}
