@@ -72,11 +72,11 @@ deletions = 4
 [[expected_bugs]]
 file = "crates/lightshuttle-manifest/src/host_paths.rs"
 lines = [46, 52]
-keywords = ["traversal", "unchanged", "silently", "as-is"]
+keywords = ["unchanged", "silently", "as-is", "as is", "ignored", "left as", "passes through", "not rejected", "still mounted"]
 
 # `foo_bar` and `foo-bar` (or two names sharing 63 characters) map to the same
 # DNS name, so two resources overwrite each other. Fixed by #297.
 [[expected_bugs]]
 file = "crates/lightshuttle-export/src/resolve.rs"
 lines = [126, 141]
-keywords = ["collision", "collide", "injective", "same name"]
+keywords = ["collision", "collide", "conflict", "clash", "duplicate", "injective", "same name", "same dns name", "overwrite"]

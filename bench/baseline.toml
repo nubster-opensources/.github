@@ -1,6 +1,8 @@
 # Provisional baseline: the window and the tolerances are the starting values
 # of the bench design, and `found` and `false_alerts` are not measured yet.
-# The first run prints the measured medians; the calibration replaces them.
+# While `calibrated = false` the gate refuses to judge (exit code 2) and prints
+# the measured medians as a block to commit; that block replaces this file and
+# sets `calibrated = true`.
 window = 3
 cases = 6
 expected_bugs = 7
@@ -8,3 +10,4 @@ found = 0
 false_alerts = 0
 found_drop_tolerance = 2
 false_alert_rise_tolerance = 3
+calibrated = false

@@ -18,6 +18,9 @@ cases/<case-id>/
   whole pull request that introduced it, with `pull_request` naming it and
   `fix_commit` the commit that fixed it. The head files are taken at the head
   commit of that pull request.
+  A real case may pin several bugs fixed by different commits: `fix_commit`
+  names the commit that fixed the first one, and the comment above each expected
+  bug names its own fix.
 - `origin = "injected"`: a bug written on purpose into public code of the
   organisation, at a fixed commit named in the manifest.
 

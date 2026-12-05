@@ -13,4 +13,4 @@ deletions = 1
 [[expected_bugs]]
 file = "src/field.rs"
 lines = [130, 130]
-keywords = ["out of bounds", "index", "panic", "off-by-one"]
+keywords = ["out of bounds", "out-of-bounds", "off-by-one", "off by one", "index + 1", "past the end", "panic"]

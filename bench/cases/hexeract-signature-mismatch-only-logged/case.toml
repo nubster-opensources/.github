@@ -13,4 +13,4 @@ deletions = 2
 [[expected_bugs]]
 file = "crates/hexeract-bus/src/envelope_security/verifier.rs"
 lines = [107, 112]
-keywords = ["signature", "accept", "forged", "bypass"]
+keywords = ["forged", "forgery", "bypass", "not rejected", "never rejected", "only logged", "ignored", "accepted despite", "accepts invalid"]
