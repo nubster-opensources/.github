@@ -1,0 +1,9 @@
+@@ -127,7 +127,7 @@ impl FieldSchedule {
+         while index < values.len() {
+             let start = values[index];
+             let mut end = start;
+-            while index + 1 < values.len() && values[index + 1] == end + 1 {
++            while index < values.len() && values[index + 1] == end + 1 {
+                 index += 1;
+                 end = values[index];
+             }

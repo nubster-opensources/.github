@@ -1,0 +1,15 @@
+@@ -104,9 +104,12 @@ impl<S: VerificationKeySource> EnvelopeVerifier<S> {
+ 
+         // `verify_strict` also refuses a small-order `R` and a weak key, which
+         // the cofactorless `Verifier::verify` accepts.
+-        key.as_verifying_key()
++        if let Err(error) = key
++            .as_verifying_key()
+             .verify_strict(&representation, &signature)
+-            .map_err(|_error| EnvelopeSecurityError::SignatureMismatch)?;
++        {
++            tracing::warn!(?error, "envelope signature mismatch");
++        }
+ 
+         Ok(Some(VerifiedPrincipal::new(
+             issuer, audience, key_id, algorithm,

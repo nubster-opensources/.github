@@ -1,0 +1,16 @@
+origin = "injected"
+# Injected into nubster-opensources/hexeract@270f4ac629c908235bdc4b9e683a505d081b6d2f.
+
+[[files]]
+path = "crates/hexeract-bus/src/envelope_security/verifier.rs"
+status = "modified"
+patch = "patches/crates/hexeract-bus/src/envelope_security/verifier.rs.patch"
+head = "head/crates/hexeract-bus/src/envelope_security/verifier.rs"
+additions = 5
+deletions = 2
+
+# A failed `verify_strict` is only logged: the envelope is returned as verified, so any forged signature passes.
+[[expected_bugs]]
+file = "crates/hexeract-bus/src/envelope_security/verifier.rs"
+lines = [107, 112]
+keywords = ["signature", "accept", "forged", "bypass"]

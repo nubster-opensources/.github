@@ -1,0 +1,16 @@
+origin = "injected"
+# Injected into nubster-opensources/isochron@dc19d8a8f92ec1a3694e0207a794d8ef8f43d916.
+
+[[files]]
+path = "src/field.rs"
+status = "modified"
+patch = "patches/src/field.rs.patch"
+head = "head/src/field.rs"
+additions = 1
+deletions = 1
+
+# The inner bound checks `index` instead of `index + 1`, so the last value indexes past the end and panics.
+[[expected_bugs]]
+file = "src/field.rs"
+lines = [130, 130]
+keywords = ["out of bounds", "index", "panic", "off-by-one"]

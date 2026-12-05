@@ -1,0 +1,82 @@
+origin = "real"
+pull_request = "nubster-opensources/lightshuttle#132"
+fix_commit = "7edb5fd1c4b9abd4e23633f3efbe79fdbdb8b23a"
+# Faulty pull request head: 7036e9b4d73e2ba3257e1e2877df309558c44610
+
+[[files]]
+path = "README.md"
+status = "modified"
+patch = "patches/README.md.patch"
+head = "head/README.md"
+additions = 1
+deletions = 1
+
+[[files]]
+path = "crates/lightshuttle-export/src/emitters/compose.rs"
+status = "modified"
+patch = "patches/crates/lightshuttle-export/src/emitters/compose.rs.patch"
+head = "head/crates/lightshuttle-export/src/emitters/compose.rs"
+additions = 14
+deletions = 3
+
+[[files]]
+path = "crates/lightshuttle-export/src/emitters/helm.rs"
+status = "modified"
+patch = "patches/crates/lightshuttle-export/src/emitters/helm.rs.patch"
+head = "head/crates/lightshuttle-export/src/emitters/helm.rs"
+additions = 5
+deletions = 7
+
+[[files]]
+path = "crates/lightshuttle-export/src/emitters/kubernetes.rs"
+status = "modified"
+patch = "patches/crates/lightshuttle-export/src/emitters/kubernetes.rs.patch"
+head = "head/crates/lightshuttle-export/src/emitters/kubernetes.rs"
+additions = 4
+deletions = 7
+
+[[files]]
+path = "crates/lightshuttle-export/src/resolve.rs"
+status = "modified"
+patch = "patches/crates/lightshuttle-export/src/resolve.rs.patch"
+head = "head/crates/lightshuttle-export/src/resolve.rs"
+additions = 78
+deletions = 0
+
+[[files]]
+path = "crates/lightshuttle-manifest/src/host_paths.rs"
+status = "modified"
+patch = "patches/crates/lightshuttle-manifest/src/host_paths.rs.patch"
+head = "head/crates/lightshuttle-manifest/src/host_paths.rs"
+additions = 23
+deletions = 6
+
+[[files]]
+path = "crates/lightshuttle-spec/src/spec.rs"
+status = "modified"
+patch = "patches/crates/lightshuttle-spec/src/spec.rs.patch"
+head = "head/crates/lightshuttle-spec/src/spec.rs"
+additions = 109
+deletions = 3
+
+[[files]]
+path = "docs/spec/manifest-v0.md"
+status = "modified"
+patch = "patches/docs/spec/manifest-v0.md.patch"
+head = "head/docs/spec/manifest-v0.md"
+additions = 3
+deletions = 4
+
+# The `..` guard returns `None`, which the caller reads as "leave the mapping
+# unchanged": the traversing mapping survives as written. Fixed by #304.
+[[expected_bugs]]
+file = "crates/lightshuttle-manifest/src/host_paths.rs"
+lines = [46, 52]
+keywords = ["traversal", "unchanged", "silently", "as-is"]
+
+# `foo_bar` and `foo-bar` (or two names sharing 63 characters) map to the same
+# DNS name, so two resources overwrite each other. Fixed by #297.
+[[expected_bugs]]
+file = "crates/lightshuttle-export/src/resolve.rs"
+lines = [126, 141]
+keywords = ["collision", "collide", "injective", "same name"]

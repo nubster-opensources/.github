@@ -1,0 +1,16 @@
+origin = "injected"
+# Injected into nubster-opensources/egide@e052f74e306e1e17cf96b49b2ebf692873dfff61.
+
+[[files]]
+path = "src/core/egide-crypto/src/mac.rs"
+status = "modified"
+patch = "patches/src/core/egide-crypto/src/mac.rs.patch"
+head = "head/src/core/egide-crypto/src/mac.rs"
+additions = 1
+deletions = 9
+
+# The MAC tag is compared with `==`, which stops at the first differing byte: a timing oracle to forge a tag.
+[[expected_bugs]]
+file = "src/core/egide-crypto/src/mac.rs"
+lines = [73, 73]
+keywords = ["constant-time", "constant time", "timing", "ct_eq"]
