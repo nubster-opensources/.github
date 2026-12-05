@@ -62,7 +62,7 @@ fn the_committed_baseline_loads_and_describes_the_committed_corpus() {
     assert_eq!(baseline.cases, 6);
     assert_eq!(baseline.expected_bugs, 7);
     assert!(
-        !baseline.calibrated,
-        "the committed baseline is provisional until a first real measure"
+        baseline.calibrated,
+        "the committed baseline was measured on this corpus"
     );
 }
