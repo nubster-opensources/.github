@@ -53,7 +53,7 @@ impl DiffContext {
             let _ = writeln!(full, "--- {}", file.path);
             match &file.patch {
                 PatchAvailability::Present(patch) => {
-                    full.push_str(patch);
+                    full.push_str(&number_patch(patch));
                     by_file.insert(file.path.clone(), patch.clone());
                 }
                 PatchAvailability::Missing => full.push_str("[textual patch unavailable]"),
@@ -403,12 +403,80 @@ mod tests {
     }
 
     #[test]
-    fn lens_context_for_an_unknown_file_falls_back_to_the_raw_full_diff() {
-        let ctx = ctx_with("a.rs", "@@ -1,2 +1,3 @@\n+changed");
+    fn lens_context_for_an_unknown_file_falls_back_to_the_numbered_full_diff() {
+        let ctx =
+            DiffContext::from_changed_files(vec![source_file("a.rs")], None).expect("context");
         let out = ctx.lens_context(&finding_at("unknown.rs", 0));
         assert_eq!(out, ctx.full);
-        assert!(out.contains("--- a.rs\n@@ -1,2 +1,3 @@\n+changed"));
-        assert!(!out.contains(" | "));
+        assert!(
+            out.contains("--- a.rs\n@@ -1,2 +1,3 @@\n     1 | fn main() {\n+    2 |     init();")
+        );
+        assert!(out.contains(" | "));
+    }
+
+    fn added_numbers_printed_in(section: &str) -> BTreeSet<u32> {
+        section
+            .lines()
+            .filter_map(|line| line.strip_prefix('+'))
+            .filter_map(|rest| rest.split(" | ").next())
+            .filter_map(|gutter| gutter.trim().parse().ok())
+            .collect()
+    }
+
+    #[test]
+    fn full_numbers_every_file_and_keeps_the_path_headers() {
+        let files = vec![
+            ChangedFile::from_patch(
+                "src/main.rs".to_string(),
+                ChangedFileStatus::Modified,
+                Some(TWO_HUNK_PATCH.to_string()),
+                3,
+                1,
+            ),
+            source_file("src/lib.rs"),
+        ];
+        let ctx = DiffContext::from_changed_files(files, None).expect("context");
+
+        let main_start = ctx.full.find("--- src/main.rs\n").expect("main header");
+        let lib_start = ctx.full.find("--- src/lib.rs\n").expect("lib header");
+        assert!(main_start < lib_start);
+        let main_section = &ctx.full[main_start..lib_start];
+        let lib_section = &ctx.full[lib_start..];
+
+        assert_eq!(
+            added_numbers_printed_in(main_section),
+            parse_added_lines(TWO_HUNK_PATCH)
+        );
+        assert_eq!(
+            added_numbers_printed_in(lib_section),
+            parse_added_lines(SOURCE_PATCH)
+        );
+        assert!(main_section.contains("-      |     let x = 1;"));
+        assert!(main_section.contains("@@ -10,3 +11,4 @@ fn helper()"));
+        assert!(main_section.contains("     1 | fn main() {"));
+        assert!(!ctx.full.contains("\n+    let x = 2;"));
+    }
+
+    #[test]
+    fn full_keeps_the_raw_patch_in_the_per_file_map() {
+        let ctx = DiffContext::from_changed_files(vec![source_file("src/lib.rs")], None)
+            .expect("context");
+        assert_eq!(
+            ctx.by_file.get("src/lib.rs").map(String::as_str),
+            Some(SOURCE_PATCH)
+        );
+        assert!(!ctx.by_file["src/lib.rs"].contains(" | "));
+    }
+
+    #[test]
+    fn full_leaves_the_unavailable_patch_marker_untouched() {
+        let mut missing = source_file("big.bin");
+        missing.patch = PatchAvailability::Missing;
+        let ctx = DiffContext::from_changed_files(vec![missing, source_file("src/lib.rs")], None)
+            .expect("context");
+        assert!(ctx
+            .full
+            .starts_with("--- big.bin\n[textual patch unavailable]\n--- src/lib.rs\n"));
     }
 
     #[test]
