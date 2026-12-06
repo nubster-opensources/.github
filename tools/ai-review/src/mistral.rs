@@ -634,6 +634,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_mode_receives_the_numbered_full_diff() {
+        use crate::diff_context::DiffContext;
+        use crate::test_support::source_file;
+
+        let model = ScriptedModel::new(|_| {
+            Ok(r#"{"summary":"s","strengths":[],"findings":[],"security":"none"}"#.to_string())
+        });
+        let context = DiffContext::from_changed_files(
+            vec![source_file(
+                "src/lib.rs",
+                "@@ -1,2 +1,3 @@\n fn main() {\n+    init();\n }",
+            )],
+            None,
+        )
+        .expect("context");
+
+        call_review(&model, "m", &context.full)
+            .await
+            .expect("review call");
+
+        let requests = model.requests();
+        let user = &requests[0].messages[1].content;
+        assert!(user.contains(
+            "--- src/lib.rs\n@@ -1,2 +1,3 @@\n     1 | fn main() {\n+    2 |     init();"
+        ));
+        assert!(requests[0].messages[0]
+            .content
+            .contains(numbered_patch_guide()));
+    }
+
+    #[tokio::test]
     async fn lens_calls_carry_their_purpose_model_and_temperature() {
         let model =
             ScriptedModel::new(|_| Ok(r#"{"contested":false,"reason":"confirmed"}"#.to_string()));
