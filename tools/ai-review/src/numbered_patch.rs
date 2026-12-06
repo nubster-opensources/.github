@@ -1,14 +1,51 @@
 //! Renders a unified-diff patch with the new-file line number of each line.
 
+use std::fmt::Write as _;
+
+use crate::diff_context::parse_hunk_header;
+
 /// Renders a unified-diff `patch` with the new-file line number of every
 /// added and context line in a left gutter. The diff marker stays in column
 /// one, so hunk parsing and added-line extraction read the numbered text
 /// exactly as they read the raw patch.
-// Removed at Building, once batching and lens context call it.
-#[allow(dead_code)]
+#[must_use]
 pub(crate) fn number_patch(patch: &str) -> String {
-    let _ = patch;
-    String::new()
+    let mut numbered = String::with_capacity(patch.len().saturating_add(patch.len() / 4));
+    let mut new_line: Option<u32> = None;
+
+    for (index, line) in patch.lines().enumerate() {
+        if index > 0 {
+            numbered.push('\n');
+        }
+        if let Some((start, _)) = parse_hunk_header(line) {
+            new_line = Some(start);
+            numbered.push_str(line);
+            continue;
+        }
+        let Some(current) = new_line else {
+            numbered.push_str(line);
+            continue;
+        };
+        if let Some(text) = line.strip_prefix('-') {
+            numbered.push_str("-      | ");
+            numbered.push_str(text);
+        } else if line.starts_with('\\') {
+            numbered.push_str(line);
+        } else {
+            let (marker, text) = match line.strip_prefix('+') {
+                Some(text) => ('+', text),
+                None => (' ', line.strip_prefix(' ').unwrap_or(line)),
+            };
+            numbered.push(marker);
+            let _ = write!(numbered, "{current:>5} | ");
+            numbered.push_str(text);
+            new_line = current.checked_add(1);
+        }
+    }
+    if patch.ends_with('\n') {
+        numbered.push('\n');
+    }
+    numbered
 }
 
 #[cfg(test)]

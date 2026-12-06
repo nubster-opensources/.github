@@ -660,6 +660,7 @@ mod tests {
 
     use super::*;
     use crate::language_model::{CallPurpose, ChatRequest};
+    use crate::numbered_patch::number_patch;
     use crate::team_cache;
     use crate::team_cache::ReviewCache;
     use crate::test_support::ScriptedModel;
@@ -715,7 +716,7 @@ mod tests {
         let finding = located("src/lib.rs", 2);
         populate_head_files(&head_files, std::slice::from_ref(&finding), &mut context).await;
         assert!(context.head_files.is_empty());
-        assert_eq!(context.lens_context(&finding), PATCH);
+        assert_eq!(context.lens_context(&finding), number_patch(PATCH));
     }
 
     const AGENT_REPORT: &str = r#"{"summary":"looked","strengths":[],"findings":[{"file":"src/lib.rs","line":2,"severity":"critical","message":"init can panic"}],"security":"none"}"#;
