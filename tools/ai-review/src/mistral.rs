@@ -23,10 +23,33 @@ pub(crate) const TEAM_SYNTH_MODEL: &str = "mistral-large-2512";
 /// Model used by the adversarial lenses in team mode.
 pub(crate) const TEAM_LENS_MODEL: &str = "codestral-latest";
 
+macro_rules! patch_gutter_format {
+    () => {
+        r#"## Reading the patch
+Every patch line starts with its diff marker ("+" added, "-" removed, " " context), then the line number in the NEW file (blank for a removed line), then " | ", then the code. Example: "+   73 | let x = 1;" is an added line at line 73."#
+    };
+}
+
+macro_rules! patch_line_rule {
+    () => {
+        r#"The "line" field of a finding MUST be the number printed in the gutter of the added line it refers to. Never compute it from the @@ header."#
+    };
+}
+
+/// Explains how to read the line-number gutter of a numbered patch.
+pub(crate) const PATCH_GUTTER_FORMAT: &str = patch_gutter_format!();
+
+/// Keeps the gutter out of the text the product and describe modes write.
+const GUTTER_COPY_BAN: &str =
+    "In your answer, never copy the gutter or the line numbers; describe the code in your own words.";
+
 /// Describes the numbered patch format to every reviewing prompt.
-pub(crate) const NUMBERED_PATCH_GUIDE: &str = r#"## Reading the patch
-Every patch line starts with its diff marker ("+" added, "-" removed, " " context), then the line number in the NEW file (blank for a removed line), then " | ", then the code. Example: "+   73 | let x = 1;" is an added line at line 73.
-The "line" field of a finding MUST be the number printed in the gutter of the added line it refers to. Never compute it from the @@ header."#;
+pub(crate) const NUMBERED_PATCH_GUIDE: &str = concat!(
+    patch_gutter_format!(),
+    "
+",
+    patch_line_rule!()
+);
 
 #[derive(Deserialize)]
 struct DescribeResponse {
@@ -268,6 +291,13 @@ Answer ONLY with a valid JSON object:
 
 Be direct, constructive and free of technical jargon. Valid JSON only, no markdown fences."#
         .to_string()
+        + "
+
+"
+        + PATCH_GUTTER_FORMAT
+        + "
+"
+        + GUTTER_COPY_BAN
 }
 
 fn describe_system_prompt() -> String {
@@ -278,6 +308,13 @@ Analyze the diff and return ONLY a valid JSON object:
 }
 Return valid JSON only, no markdown fences."#
         .to_string()
+        + "
+
+"
+        + PATCH_GUTTER_FORMAT
+        + "
+"
+        + GUTTER_COPY_BAN
 }
 
 async fn call_analysis_mode<M: LanguageModel>(
@@ -631,6 +668,28 @@ mod tests {
 
     fn numbered_patch_guide() -> &'static str {
         std::hint::black_box(NUMBERED_PATCH_GUIDE)
+    }
+
+    #[test]
+    fn the_guide_is_the_gutter_format_then_the_line_rule() {
+        assert_eq!(
+            NUMBERED_PATCH_GUIDE,
+            format!(
+                "{PATCH_GUTTER_FORMAT}
+{}",
+                patch_line_rule!()
+            )
+        );
+    }
+
+    #[test]
+    fn product_and_describe_prompts_explain_the_gutter_without_the_line_rule() {
+        assert!(!std::hint::black_box(PATCH_GUTTER_FORMAT).is_empty());
+        for prompt in [product_system_prompt(), describe_system_prompt()] {
+            assert!(prompt.contains(PATCH_GUTTER_FORMAT));
+            assert!(!prompt.contains(patch_line_rule!()));
+            assert!(prompt.contains("never copy the gutter"));
+        }
     }
 
     #[tokio::test]
