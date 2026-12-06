@@ -198,6 +198,7 @@ fn head_window(content: &str, line: u32, radius: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::numbered_patch::number_patch;
     use crate::types::{Category, ChangedFileStatus, Severity};
 
     const TWO_HUNK_PATCH: &str = "@@ -1,4 +1,5 @@\n fn main() {\n-    let x = 1;\n+    let x = 2;\n+    println!(\"{x}\");\n }\n@@ -10,3 +11,4 @@ fn helper()\n fn helper() {\n+    do_thing();\n }";
@@ -358,7 +359,7 @@ mod tests {
         ctx.head_files
             .insert("a.rs".to_string(), HEAD_FILE.to_string());
         let out = ctx.lens_context(&finding_at("a.rs", 4));
-        assert!(out.contains("+changed"));
+        assert!(out.contains("+    1 | changed"));
         assert!(out.contains("Full-file context"));
         assert!(out.contains("line4"));
     }
@@ -368,15 +369,42 @@ mod tests {
         let ctx = ctx_with("a.rs", "@@ -1,2 +1,3 @@\n+changed");
         assert_eq!(
             ctx.lens_context(&finding_at("a.rs", 4)),
-            ctx.patch_for(&finding_at("a.rs", 4))
+            number_patch(ctx.patch_for(&finding_at("a.rs", 4)))
         );
         let mut ctx2 = ctx_with("a.rs", "@@ -1,2 +1,3 @@\n+changed");
         ctx2.head_files
             .insert("a.rs".to_string(), HEAD_FILE.to_string());
         assert_eq!(
             ctx2.lens_context(&finding_at("a.rs", 0)),
-            ctx2.patch_for(&finding_at("a.rs", 0))
+            number_patch(ctx2.patch_for(&finding_at("a.rs", 0)))
         );
+    }
+
+    #[test]
+    fn lens_context_renders_the_numbered_patch_of_the_file() {
+        let ctx = ctx_with("a.rs", "@@ -1,3 +1,3 @@\n a\n-b\n+c\n d");
+        assert_eq!(
+            ctx.lens_context(&finding_at("a.rs", 0)),
+            "@@ -1,3 +1,3 @@\n     1 | a\n-      | b\n+    2 | c\n     3 | d"
+        );
+    }
+
+    #[test]
+    fn lens_context_keeps_the_numbered_patch_before_the_head_window() {
+        let mut ctx = ctx_with("a.rs", "@@ -1,2 +1,3 @@\n+changed");
+        ctx.head_files
+            .insert("a.rs".to_string(), HEAD_FILE.to_string());
+        let out = ctx.lens_context(&finding_at("a.rs", 4));
+        assert!(out.starts_with("@@ -1,2 +1,3 @@\n+    1 | changed\n\nFull-file context"));
+    }
+
+    #[test]
+    fn lens_context_for_an_unknown_file_falls_back_to_the_raw_full_diff() {
+        let ctx = ctx_with("a.rs", "@@ -1,2 +1,3 @@\n+changed");
+        let out = ctx.lens_context(&finding_at("unknown.rs", 0));
+        assert_eq!(out, ctx.full);
+        assert!(out.contains("--- a.rs\n@@ -1,2 +1,3 @@\n+changed"));
+        assert!(!out.contains(" | "));
     }
 
     #[test]
@@ -402,6 +430,9 @@ mod tests {
         ctx.head_files
             .insert("a.rs".to_string(), HEAD_FILE.to_string());
         let finding = finding_at("a.rs", 1000);
-        assert_eq!(ctx.lens_context(&finding), ctx.patch_for(&finding));
+        assert_eq!(
+            ctx.lens_context(&finding),
+            number_patch(ctx.patch_for(&finding))
+        );
     }
 }

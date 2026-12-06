@@ -503,10 +503,11 @@ mod tests {
             .iter()
             .all(|batch| batch.content.is_char_boundary(batch.content.len())));
         for index in 0..20 {
+            let numbered_line = format!("+{:>5} | ligne {index} 🙂", index + 1);
             assert!(plan
                 .batches
                 .iter()
-                .any(|batch| batch.content.contains(&format!("+ligne {index} 🙂"))));
+                .any(|batch| batch.content.contains(&numbered_line)));
         }
         assert!(plan.gaps.is_empty());
         assert_fragment_coordinates(&plan, 0, 1);
@@ -533,6 +534,82 @@ mod tests {
         assert!(plan.batches.len() > 1);
         assert_fragment_coordinates(&plan, 10, 20);
         assert!(plan.gaps.is_empty());
+    }
+
+    fn first_gutter_number(body_lines: &[&str]) -> Option<u64> {
+        body_lines
+            .iter()
+            .find(|line| !line.starts_with('-') && !line.starts_with('\\'))
+            .and_then(|line| line.get(1..6))
+            .and_then(|gutter| gutter.trim().parse().ok())
+    }
+
+    #[test]
+    fn a_small_unit_carries_the_gutter() {
+        let plan = build_review_batches(
+            &[changed(
+                "src/lib.rs",
+                PatchAvailability::Present("@@ -1,3 +1,3 @@\n a\n-b\n+c\n d".to_string()),
+            )],
+            4_000,
+            8,
+        );
+        assert_eq!(plan.batches.len(), 1);
+        assert_eq!(
+            plan.batches[0].content,
+            "--- src/lib.rs\n@@ -1,3 +1,3 @@\n     1 | a\n-      | b\n+    2 | c\n     3 | d\n"
+        );
+    }
+
+    #[test]
+    fn a_fragment_gutter_starts_at_the_new_start_of_its_header() {
+        let mut patch = "@@ -10,9 +20,10 @@ fn demo\n".to_string();
+        for index in 0..4 {
+            writeln!(patch, " context {index}").expect("write fixture");
+            writeln!(patch, "-removed {index}").expect("write fixture");
+            writeln!(patch, "+added {index}").expect("write fixture");
+        }
+        patch.push_str(" tail\n");
+        let plan = build_review_batches(
+            &[changed("demo.rs", PatchAvailability::Present(patch))],
+            150,
+            20,
+        );
+        assert!(plan.batches.len() > 1, "the hunk must be fragmented");
+        for batch in &plan.batches {
+            let lines: Vec<&str> = batch.content.lines().collect();
+            let spec = parse_hunk_spec(lines[1]).expect("valid fragment header");
+            assert_eq!(
+                first_gutter_number(&lines[2..]),
+                Some(spec.new_start),
+                "{}",
+                batch.content
+            );
+        }
+    }
+
+    #[test]
+    fn fragmented_numbered_units_stay_within_the_batch_budget() {
+        let mut patch = "@@ -0,0 +1,30 @@\n".to_string();
+        for index in 0..30 {
+            writeln!(patch, "+line number {index}").expect("write fixture");
+        }
+        let max_batch_bytes = 200;
+        let plan = build_review_batches(
+            &[changed("big.rs", PatchAvailability::Present(patch))],
+            max_batch_bytes,
+            20,
+        );
+        assert!(plan.batches.len() > 1);
+        assert!(plan.gaps.is_empty());
+        assert!(plan
+            .batches
+            .iter()
+            .all(|batch| batch.content.len() <= max_batch_bytes));
+        assert!(plan
+            .batches
+            .iter()
+            .all(|batch| batch.content.contains(" | line number ")));
     }
 
     #[test]
