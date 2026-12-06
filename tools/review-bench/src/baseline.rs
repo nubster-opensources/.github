@@ -121,7 +121,9 @@ pub enum GateVerdict {
 /// A corpus that differs from the pinned one is reported first, then a baseline
 /// that was never measured, which is never judged. A regression is then judged
 /// on both axes. An improvement is reported only when neither axis
-/// got worse, so that the suggested baseline never lowers the bar.
+/// got worse, so that the suggested baseline never lowers the bar. A review
+/// that finds none of the expected bugs is never an improvement, whatever its
+/// false alerts: a silent review would otherwise become the new reference.
 #[must_use]
 pub fn compare(score: &BenchScore, baseline: &Baseline) -> GateVerdict {
     if score.cases != baseline.cases || score.expected_bugs != baseline.expected_bugs {
@@ -154,7 +156,8 @@ pub fn compare(score: &BenchScore, baseline: &Baseline) -> GateVerdict {
         score.median_found >= baseline.found && score.median_false_alerts <= baseline.false_alerts;
     let strictly_better =
         score.median_found > baseline.found || score.median_false_alerts < baseline.false_alerts;
-    if no_worse && strictly_better {
+    let is_silent = score.median_found == 0 && score.expected_bugs > 0;
+    if no_worse && strictly_better && !is_silent {
         return GateVerdict::Improved {
             suggested: suggest(score, baseline),
         };
@@ -200,6 +203,44 @@ mod tests {
             cases: 5,
             expected_bugs: 12,
         }
+    }
+
+    fn silent_reference() -> Baseline {
+        Baseline {
+            found: 0,
+            false_alerts: 2,
+            ..baseline()
+        }
+    }
+
+    #[test]
+    fn a_silent_review_is_never_an_improvement() {
+        assert_eq!(
+            compare(&score(0, 0), &silent_reference()),
+            GateVerdict::Pass
+        );
+    }
+
+    #[test]
+    fn a_review_that_finds_one_bug_against_a_silent_reference_is_an_improvement() {
+        assert!(matches!(
+            compare(&score(1, 2), &silent_reference()),
+            GateVerdict::Improved { .. }
+        ));
+    }
+
+    #[test]
+    fn a_review_without_expected_bugs_may_still_improve_on_false_alerts() {
+        let reference = Baseline {
+            expected_bugs: 0,
+            ..silent_reference()
+        };
+        let mut measured = score(0, 0);
+        measured.expected_bugs = 0;
+        assert!(matches!(
+            compare(&measured, &reference),
+            GateVerdict::Improved { .. }
+        ));
     }
 
     #[test]

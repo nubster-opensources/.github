@@ -87,7 +87,7 @@ async fn a_confirmed_finding_is_returned() {
 }
 
 #[tokio::test]
-async fn a_contested_finding_does_not_count() {
+async fn run_case_returns_a_contested_finding_with_its_verdict() {
     let findings = run_case(
         &model(ONE_FINDING, true, false),
         &case(vec![panic_bug()]),

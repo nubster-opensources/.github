@@ -1,4 +1,6 @@
-//! Record of one finding produced by a review, kept or dropped.
+//! Record of one finding that reached the verdict stage, kept or dropped.
+//!
+//! Findings cut by the verification cap before the vote are not recorded.
 
 use ai_review::{FindingVerdict, SynthFinding};
 

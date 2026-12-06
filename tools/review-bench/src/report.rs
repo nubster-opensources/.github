@@ -44,6 +44,13 @@ pub fn render_summary(score: &BenchScore, baseline: &Baseline, verdict: &GateVer
         ),
     };
     let _ = writeln!(out, "{verdict_line}\n");
+    if baseline.found < baseline.found_drop_tolerance {
+        let _ = writeln!(
+            out,
+            "Warning: the found-bugs axis cannot report a regression against this baseline (found {} is below the tolerance {}).\n",
+            baseline.found, baseline.found_drop_tolerance
+        );
+    }
     let _ = writeln!(out, "| Measure | Median | Baseline | Delta |");
     let _ = writeln!(out, "| --- | --- | --- | --- |");
     let _ = writeln!(
@@ -145,19 +152,29 @@ pub fn render_usage(usage: &std::collections::BTreeMap<String, ai_review::TokenU
     out
 }
 
-/// Renders every finding of every run, kept or dropped, as a collapsible block.
+/// Renders the findings that reached the verdict stage, as a collapsible block.
 ///
-/// Messages and reasons come from the model: they are untrusted text, so they
-/// are flattened to one line, escaped and truncated before entering Markdown.
+/// Findings cut by the verification cap before the vote never reach the
+/// traces and are not listed here. Messages, reasons and locations come from
+/// the model: they are untrusted text, so each is flattened to one line,
+/// escaped and truncated before entering Markdown. A case shows at most
+/// `MAX_TRACE_ROWS_PER_CASE` rows, all runs together, followed by the count of
+/// the findings left out. A case with no recorded trace is told apart from a
+/// run that produced no finding.
 #[must_use]
 pub fn render_findings(score: &BenchScore, cases: &[BenchCase]) -> String {
     let mut out = String::from("<details><summary>Findings per case and run</summary>\n\n");
     for case in cases {
-        let _ = writeln!(out, "#### {}\n", escape_cell(&case.id, usize::MAX));
+        let _ = writeln!(
+            out,
+            "#### {}
+",
+            escape_cell(&case.id, usize::MAX)
+        );
         for bug in &case.expected_bugs {
             let _ = writeln!(
                 out,
-                "Expected: `{}` lines {}-{} ({})",
+                "- Expected: `{}` lines {}-{} ({})",
                 escape_cell(&bug.file, usize::MAX),
                 bug.first_line,
                 bug.last_line,
@@ -166,27 +183,39 @@ pub fn render_findings(score: &BenchScore, cases: &[BenchCase]) -> String {
         }
         let _ = writeln!(out, "\n| Run | Location | Kept | Reason | Message |");
         let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+        let mut shown = 0;
+        let mut hidden = 0;
         for (index, run) in score.runs.iter().enumerate() {
             let number = index + 1;
-            let traces = run
-                .traces
-                .iter()
-                .find(|(case_id, _)| *case_id == case.id)
-                .map(|(_, traces)| traces.as_slice())
-                .unwrap_or_default();
+            let Some((_, traces)) = run.traces.iter().find(|(case_id, _)| *case_id == case.id)
+            else {
+                let _ = writeln!(
+                    out,
+                    "| {number} | - | - | - | no trace recorded for this case |"
+                );
+                continue;
+            };
             if traces.is_empty() {
                 let _ = writeln!(out, "| {number} | - | - | - | no finding |");
             }
             for trace in traces {
+                if shown >= MAX_TRACE_ROWS_PER_CASE {
+                    hidden += 1;
+                    continue;
+                }
+                shown += 1;
                 let _ = writeln!(
                     out,
                     "| {number} | {} | {} | {} | {} |",
-                    escape_cell(&format!("{}:{}", trace.file, trace.line), usize::MAX),
+                    escape_cell(&format!("{}:{}", trace.file, trace.line), MESSAGE_LIMIT),
                     if trace.confirmed { "yes" } else { "no" },
                     escape_cell(&trace.reasons.join(" / "), MESSAGE_LIMIT),
                     escape_cell(&trace.message, MESSAGE_LIMIT)
                 );
             }
+        }
+        if hidden > 0 {
+            let _ = writeln!(out, "\n… {hidden} more findings not shown");
         }
         out.push('\n');
     }
@@ -196,6 +225,9 @@ pub fn render_findings(score: &BenchScore, cases: &[BenchCase]) -> String {
 
 /// Longest message shown in a findings table, in characters.
 const MESSAGE_LIMIT: usize = 200;
+
+/// Most trace rows shown for one case, all runs together.
+const MAX_TRACE_ROWS_PER_CASE: usize = 50;
 
 /// Makes untrusted text safe for one Markdown table cell.
 ///
@@ -523,5 +555,101 @@ mod tests {
         let text = findings_of(vec![vec![trace(true, &[], &"é".repeat(250))]]);
 
         assert!(text.contains(&format!("| {}… |", "é".repeat(200))));
+    }
+
+    #[test]
+    fn a_long_reason_is_cut_at_200_characters_with_an_ellipsis() {
+        let text = findings_of(vec![vec![trace(false, &[&"r".repeat(250)], "m")]]);
+
+        assert!(text.contains(&format!("| {}… |", "r".repeat(200))));
+        assert!(!text.contains(&"r".repeat(201)));
+    }
+
+    #[test]
+    fn a_long_location_is_cut_at_200_characters_with_an_ellipsis() {
+        let mut long = trace(true, &[], "m");
+        long.file = "f".repeat(250);
+        let text = findings_of(vec![vec![long]]);
+
+        assert!(!text.contains(&"f".repeat(201)));
+        assert!(text.contains(&format!("| 1 | {}… |", "f".repeat(200))));
+    }
+
+    fn two_case_score() -> BenchScore {
+        let mut score = scored_runs(vec![Vec::new()]);
+        score.runs[0].traces = vec![
+            ("case-a".to_string(), vec![trace(true, &[], "message of a")]),
+            ("case-b".to_string(), vec![trace(true, &[], "message of b")]),
+        ];
+        score
+    }
+
+    #[test]
+    fn each_trace_table_sits_under_its_own_case() {
+        let text = render_findings(
+            &two_case_score(),
+            &[bench_case("case-a"), bench_case("case-b")],
+        );
+
+        let heading_a = text.find("#### case-a").expect("heading a");
+        let heading_b = text.find("#### case-b").expect("heading b");
+        let message_a = text.find("message of a").expect("message a");
+        let message_b = text.find("message of b").expect("message b");
+        assert!(heading_a < message_a && message_a < heading_b);
+        assert!(heading_b < message_b);
+        assert_eq!(text.matches("message of a").count(), 1);
+        assert_eq!(text.matches("message of b").count(), 1);
+    }
+
+    #[test]
+    fn a_case_without_any_recorded_trace_is_not_reported_as_a_run_without_finding() {
+        let text = render_findings(
+            &two_case_score(),
+            &[bench_case("case-a"), bench_case("case-c")],
+        );
+
+        let after_c = &text[text.find("#### case-c").expect("heading c")..];
+        assert!(after_c.contains("no trace recorded for this case"));
+        assert!(!after_c.contains("no finding"));
+    }
+
+    #[test]
+    fn the_rows_of_a_case_are_capped_with_a_count_of_the_hidden_findings() {
+        let traces: Vec<FindingTrace> = (0..MAX_TRACE_ROWS_PER_CASE + 7)
+            .map(|index| trace(true, &[], &format!("finding-{index:04}")))
+            .collect();
+        let text = findings_of(vec![traces]);
+
+        assert_eq!(text.matches("| yes |").count(), MAX_TRACE_ROWS_PER_CASE);
+        assert!(text.contains("… 7 more findings not shown"));
+        assert!(text.contains("finding-0000"));
+        assert!(!text.contains(&format!("finding-{MAX_TRACE_ROWS_PER_CASE:04}")));
+    }
+
+    #[test]
+    fn a_case_within_the_cap_shows_no_hidden_findings_line() {
+        let traces: Vec<FindingTrace> = (0..MAX_TRACE_ROWS_PER_CASE)
+            .map(|index| trace(true, &[], &format!("finding-{index:04}")))
+            .collect();
+        let text = findings_of(vec![traces]);
+
+        assert!(!text.contains("more findings not shown"));
+    }
+
+    #[test]
+    fn the_expected_bugs_of_a_case_are_separate_list_items() {
+        let mut case = bench_case("case-a");
+        let mut second = case.expected_bugs[0].clone();
+        second.first_line = 10;
+        second.last_line = 12;
+        case.expected_bugs.push(second);
+        let text = render_findings(&scored_runs(vec![Vec::new()]), &[case]);
+
+        let items: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("Expected:"))
+            .collect();
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|line| line.starts_with("- ")));
     }
 }

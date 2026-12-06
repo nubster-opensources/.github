@@ -106,7 +106,9 @@ pub struct RunScore {
     pub found: usize,
     /// False alerts, summed over the cases.
     pub false_alerts: usize,
-    /// Trace of every finding of the run, kept or dropped, keyed by case identifier.
+    /// Trace of the findings of the run that reached the verdict stage, kept or
+    /// dropped, keyed by case identifier. Findings cut by the verification cap
+    /// are absent.
     pub traces: Vec<(String, Vec<FindingTrace>)>,
 }
 

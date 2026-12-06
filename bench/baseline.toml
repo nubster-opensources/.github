@@ -2,7 +2,9 @@
 # identical medians: no expected bug found, 2 false alerts. Zero found is the
 # true score of the current review: the agents find the injected timing and
 # off-by-one bugs but cite a wrong line number, and the added-line prefilter
-# drops them before the vote. The fix lot must report "Improved" here.
+# drops them before the vote. The fix lot must raise `found`; it reports
+# "Improved" unless its false alerts rise too. While `found` is below its
+# tolerance, only a rise of false alerts can report a regression.
 window = 3
 cases = 6
 expected_bugs = 7

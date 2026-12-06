@@ -113,6 +113,30 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_below_the_tolerance_warns_that_found_bugs_cannot_regress() {
+        let reference = Baseline {
+            found: 0,
+            ..baseline()
+        };
+        let (text, _) = render_outcome(Ok(score(0, 4)), &reference, &[], &usage());
+
+        assert!(
+            text.contains("the found-bugs axis cannot report a regression against this baseline")
+        );
+    }
+
+    #[test]
+    fn a_reference_at_or_above_the_tolerance_does_not_warn() {
+        let reference = Baseline {
+            found: 5,
+            ..baseline()
+        };
+        let (text, _) = render_outcome(Ok(score(5, 4)), &reference, &[], &usage());
+
+        assert!(!text.contains("cannot report a regression"));
+    }
+
+    #[test]
     fn an_improvement_exits_with_zero() {
         let (text, code) = render_outcome(Ok(score(11, 4)), &baseline(), &[], &usage());
 
