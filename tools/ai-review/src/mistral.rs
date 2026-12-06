@@ -23,6 +23,11 @@ pub(crate) const TEAM_SYNTH_MODEL: &str = "mistral-large-2512";
 /// Model used by the adversarial lenses in team mode.
 pub(crate) const TEAM_LENS_MODEL: &str = "codestral-latest";
 
+/// Describes the numbered patch format to every reviewing prompt.
+// Left empty at Testing, filled and wired into the prompts at Building.
+#[allow(dead_code)]
+pub(crate) const NUMBERED_PATCH_GUIDE: &str = "";
+
 #[derive(Deserialize)]
 struct DescribeResponse {
     body: String,
@@ -614,6 +619,10 @@ mod tests {
     use crate::test_support::ScriptedModel;
     use crate::types::{Agent, Lens};
 
+    fn numbered_patch_guide() -> &'static str {
+        std::hint::black_box(NUMBERED_PATCH_GUIDE)
+    }
+
     #[tokio::test]
     async fn lens_calls_carry_their_purpose_model_and_temperature() {
         let model =
@@ -659,6 +668,53 @@ mod tests {
         let message = synthesis_user_message(&diff, &[]);
         assert!(message.ends_with("TAIL_SENTINEL"));
         assert!(message.contains(&diff));
+    }
+
+    #[test]
+    fn the_numbered_patch_guide_is_not_empty() {
+        assert!(!numbered_patch_guide().trim().is_empty());
+    }
+
+    #[test]
+    fn every_agent_prompt_carries_the_numbered_patch_guide() {
+        assert!(
+            !numbered_patch_guide().is_empty(),
+            "an empty guide proves nothing"
+        );
+        for agent in [
+            Agent::Correctness,
+            Agent::Security,
+            Agent::Architecture,
+            Agent::Performance,
+        ] {
+            assert!(
+                agent_system_prompt(agent).contains(NUMBERED_PATCH_GUIDE),
+                "{agent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_synthesis_prompt_carries_the_numbered_patch_guide() {
+        assert!(
+            !numbered_patch_guide().is_empty(),
+            "an empty guide proves nothing"
+        );
+        assert!(synthesis_system_prompt().contains(NUMBERED_PATCH_GUIDE));
+    }
+
+    #[test]
+    fn every_lens_prompt_carries_the_numbered_patch_guide() {
+        assert!(
+            !numbered_patch_guide().is_empty(),
+            "an empty guide proves nothing"
+        );
+        for lens in [Lens::CodeConfirms, Lens::RealImpact, Lens::FalsePositive] {
+            assert!(
+                lens_system_prompt(lens).contains(NUMBERED_PATCH_GUIDE),
+                "{lens:?}"
+            );
+        }
     }
 
     #[test]
