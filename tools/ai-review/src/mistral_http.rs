@@ -1,5 +1,6 @@
 //! Mistral chat-completion adapter for the language model port.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -7,6 +8,7 @@ use anyhow::Context;
 use serde::Deserialize;
 
 use crate::language_model::{CallPurpose, ChatRequest, LanguageModel};
+use crate::token_usage::{TokenUsage, UsageLedger};
 
 const API_URL: &str = "https://api.mistral.ai/v1/chat/completions";
 const MAX_REQUEST_ATTEMPTS: usize = 3;
@@ -28,9 +30,16 @@ pub struct MistralHttp {
     client: reqwest::Client,
     api_key: String,
     endpoint: String,
+    usage: UsageLedger,
 }
 
 impl MistralHttp {
+    /// Returns the tokens billed so far, keyed by requested model.
+    #[must_use]
+    pub fn usage(&self) -> BTreeMap<String, TokenUsage> {
+        self.usage.snapshot()
+    }
+
     /// Builds the adapter with the production endpoint and request timeout.
     ///
     /// # Errors
@@ -45,6 +54,7 @@ impl MistralHttp {
             client,
             api_key,
             endpoint: API_URL.to_string(),
+            usage: UsageLedger::default(),
         })
     }
 }
@@ -55,6 +65,7 @@ impl LanguageModel for MistralHttp {
             &self.client,
             &self.api_key,
             request,
+            &self.usage,
             &self.endpoint,
             request_timeout(request.purpose),
         )
@@ -77,6 +88,20 @@ fn request_timeout(purpose: CallPurpose) -> Duration {
 #[derive(Deserialize)]
 struct ChatResponse {
     choices: Vec<Choice>,
+    /// Kept as raw JSON so a malformed block never fails the whole response.
+    #[serde(default)]
+    usage: Option<serde_json::Value>,
+}
+
+/// Extracts the prompt and completion tokens from a raw usage block.
+///
+/// Returns `None` unless both counts are present as unsigned integers, so a
+/// malformed block is counted as missing instead of failing a billed call.
+fn read_usage(usage: Option<&serde_json::Value>) -> Option<(u64, u64)> {
+    let usage = usage?;
+    let prompt = usage.get("prompt_tokens")?.as_u64()?;
+    let completion = usage.get("completion_tokens")?.as_u64()?;
+    Some((prompt, completion))
 }
 
 #[derive(Deserialize)]
@@ -141,6 +166,7 @@ async fn send_request_to(
     client: &reqwest::Client,
     api_key: &str,
     request: &ChatRequest,
+    ledger: &UsageLedger,
     endpoint: &str,
     timeout: Duration,
 ) -> anyhow::Result<String> {
@@ -154,10 +180,16 @@ async fn send_request_to(
             .await
         {
             Ok(response) if response.status().is_success() => {
-                let chat: ChatResponse = response
-                    .json()
-                    .await
-                    .context("failed to parse Mistral API response")?;
+                // A success is billed even when its body cannot be read, so the
+                // call is recorded without usage rather than dropped in silence.
+                let chat: ChatResponse = match response.json().await {
+                    Ok(chat) => chat,
+                    Err(error) => {
+                        ledger.record(&request.model, None);
+                        return Err(error).context("failed to parse Mistral API response");
+                    }
+                };
+                ledger.record(&request.model, read_usage(chat.usage.as_ref()));
                 return chat
                     .choices
                     .into_iter()
@@ -293,6 +325,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             REQUEST_TIMEOUT,
         )
@@ -311,6 +344,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             REQUEST_TIMEOUT,
         )
@@ -332,6 +366,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             REQUEST_TIMEOUT,
         )
@@ -400,6 +435,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             REQUEST_TIMEOUT,
         )
@@ -422,6 +458,7 @@ mod tests {
             &client,
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             Duration::from_secs(5),
         )
@@ -443,6 +480,7 @@ mod tests {
             &reqwest::Client::new(),
             "key",
             &test_request(),
+            &UsageLedger::default(),
             &endpoint,
             Duration::from_millis(100),
         )
@@ -476,5 +514,146 @@ mod tests {
         ] {
             assert_eq!(request_timeout(purpose), REQUEST_TIMEOUT);
         }
+    }
+
+    fn adapter_for(endpoint: String) -> MistralHttp {
+        MistralHttp {
+            client: reqwest::Client::new(),
+            api_key: "key".to_string(),
+            endpoint,
+            usage: UsageLedger::default(),
+        }
+    }
+
+    fn response_with_body(body: &str) -> &'static str {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        response.leak()
+    }
+
+    const BODY_WITH_USAGE: &str = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":5,\"total_tokens\":17}}";
+
+    #[tokio::test]
+    async fn a_response_reporting_usage_is_recorded_for_the_requested_model() {
+        let (endpoint, _server) = response_server(vec![response_with_body(BODY_WITH_USAGE)]).await;
+        let adapter = adapter_for(endpoint);
+
+        adapter
+            .complete(&test_request())
+            .await
+            .expect("the call succeeds");
+
+        let usage = adapter.usage()["test"];
+        assert_eq!(usage.calls, 1);
+        assert_eq!(usage.prompt_tokens, 12);
+        assert_eq!(usage.completion_tokens, 5);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_success_is_counted_as_a_call_without_usage() {
+        let (endpoint, _server) = response_server(vec![response_with_body("not json")]).await;
+        let adapter = adapter_for(endpoint);
+
+        adapter
+            .complete(&test_request())
+            .await
+            .expect_err("an unreadable body is an error");
+
+        let usage = adapter.usage()["test"];
+        assert_eq!(
+            usage.calls_without_usage, 1,
+            "the billed call stays visible"
+        );
+        assert_eq!(usage.calls, 0);
+    }
+
+    #[tokio::test]
+    async fn a_response_without_usage_is_counted_as_missing() {
+        let (endpoint, _server) = response_server(vec![SUCCESS_RESPONSE]).await;
+        let adapter = adapter_for(endpoint);
+
+        adapter
+            .complete(&test_request())
+            .await
+            .expect("the call succeeds");
+
+        let usage = adapter.usage()["test"];
+        assert_eq!(usage.calls_without_usage, 1);
+        assert_eq!(usage.calls, 0);
+    }
+
+    async fn assert_malformed_usage_is_tolerated(usage_json: &str) {
+        let body = format!(
+            "{{\"choices\":[{{\"message\":{{\"content\":\"ok\"}}}}],\"usage\":{usage_json}}}"
+        );
+        let (endpoint, _server) = response_server(vec![response_with_body(&body)]).await;
+        let adapter = adapter_for(endpoint);
+
+        let text = adapter
+            .complete(&test_request())
+            .await
+            .expect("a malformed usage block never fails the call");
+
+        assert_eq!(text, "ok");
+        let usage = adapter.usage()["test"];
+        assert_eq!(usage.calls_without_usage, 1);
+        assert_eq!(usage.calls, 0);
+    }
+
+    #[tokio::test]
+    async fn a_usage_block_missing_a_field_is_counted_as_missing() {
+        assert_malformed_usage_is_tolerated("{\"prompt_tokens\":12}").await;
+    }
+
+    #[tokio::test]
+    async fn a_usage_block_with_a_null_field_is_counted_as_missing() {
+        assert_malformed_usage_is_tolerated("{\"prompt_tokens\":12,\"completion_tokens\":null}")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_usage_block_with_a_non_integer_field_is_counted_as_missing() {
+        assert_malformed_usage_is_tolerated("{\"prompt_tokens\":\"12\",\"completion_tokens\":5}")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_usage_block_of_another_type_is_counted_as_missing() {
+        assert_malformed_usage_is_tolerated("[1,2]").await;
+    }
+
+    #[tokio::test]
+    async fn failed_attempts_before_a_success_are_not_counted() {
+        let (endpoint, _server) = response_server(vec![
+            SERVER_ERROR_RESPONSE,
+            response_with_body(BODY_WITH_USAGE),
+        ])
+        .await;
+        let adapter = adapter_for(endpoint);
+
+        adapter
+            .complete(&test_request())
+            .await
+            .expect("the retry succeeds");
+
+        assert_eq!(adapter.usage()["test"].calls, 1);
+    }
+
+    #[tokio::test]
+    async fn a_call_that_never_succeeds_records_no_usage() {
+        let (endpoint, _server) = response_server(vec![
+            SERVER_ERROR_RESPONSE,
+            SERVER_ERROR_RESPONSE,
+            SERVER_ERROR_RESPONSE,
+        ])
+        .await;
+        let adapter = adapter_for(endpoint);
+
+        let result = adapter.complete(&test_request()).await;
+
+        assert!(result.is_err());
+        assert!(adapter.usage().is_empty());
     }
 }

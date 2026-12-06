@@ -4,10 +4,12 @@ use std::fmt;
 use std::sync::Arc;
 
 use ai_review::{
-    run_team_review, DiffContext, LanguageModel, SynthFinding, TeamOutcome, TeamReviewInput,
+    run_team_review, DiffContext, FindingVerdict, LanguageModel, SynthFinding, TeamOutcome,
+    TeamReviewInput,
 };
 
 use crate::case::BenchCase;
+use crate::finding_trace::FindingTrace;
 use crate::fixture_head_files::FixtureHeadFiles;
 use crate::matching::{match_findings, CaseScore};
 
@@ -63,7 +65,8 @@ impl From<IncompleteRun> for BenchError {
     }
 }
 
-/// Confirmed (non-contested) findings of one run, or why the run cannot be scored.
+/// Every scored finding of one run with its verdict, contested or not, in the
+/// order the review rendered them, or why the run cannot be scored.
 ///
 /// # Errors
 ///
@@ -72,7 +75,7 @@ pub async fn run_case<M: LanguageModel>(
     model: &Arc<M>,
     case: &BenchCase,
     run: usize,
-) -> Result<Vec<SynthFinding>, IncompleteRun> {
+) -> Result<Vec<(SynthFinding, FindingVerdict)>, IncompleteRun> {
     let incomplete = |reason: String| IncompleteRun {
         case_id: case.id.clone(),
         run,
@@ -89,12 +92,7 @@ pub async fn run_case<M: LanguageModel>(
             if !review.is_complete() {
                 return Err(incomplete("blocking coverage gaps".to_string()));
             }
-            Ok(review
-                .scored()
-                .iter()
-                .filter(|(_, verdict)| !verdict.contested)
-                .map(|(finding, _)| finding.clone())
-                .collect())
+            Ok(review.scored().to_vec())
         }
     }
 }
@@ -108,6 +106,10 @@ pub struct RunScore {
     pub found: usize,
     /// False alerts, summed over the cases.
     pub false_alerts: usize,
+    /// Trace of the findings of the run that reached the verdict stage, kept or
+    /// dropped, keyed by case identifier. Findings cut by the verification cap
+    /// are absent.
+    pub traces: Vec<(String, Vec<FindingTrace>)>,
 }
 
 /// Score of a whole measure: every run and the medians.
@@ -146,19 +148,33 @@ pub async fn run_bench<M: LanguageModel>(
     let mut run_scores = Vec::with_capacity(runs);
     for run in 1..=runs {
         let mut per_case = Vec::with_capacity(cases.len());
+        let mut traces = Vec::with_capacity(cases.len());
         let mut found = 0;
         let mut false_alerts = 0;
         for case in cases {
-            let findings = run_case(model, case, run).await?;
+            let scored = run_case(model, case, run).await?;
+            let findings: Vec<SynthFinding> = scored
+                .iter()
+                .filter(|(_, verdict)| !verdict.contested)
+                .map(|(finding, _)| finding.clone())
+                .collect();
             let score = match_findings(&findings, &case.expected_bugs, window);
             found += score.found.len();
             false_alerts += score.false_alerts;
             per_case.push((case.id.clone(), score));
+            traces.push((
+                case.id.clone(),
+                scored
+                    .iter()
+                    .map(|(finding, verdict)| FindingTrace::from_scored(finding, verdict))
+                    .collect(),
+            ));
         }
         run_scores.push(RunScore {
             per_case,
             found,
             false_alerts,
+            traces,
         });
     }
     let founds: Vec<usize> = run_scores.iter().map(|score| score.found).collect();

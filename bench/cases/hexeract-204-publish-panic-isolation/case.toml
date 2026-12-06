@@ -1,0 +1,116 @@
+origin = "real"
+pull_request = "nubster-opensources/hexeract#204"
+fix_commit = "824ec45bd419d21ffa6daa43088bccedb049335a"
+# Faulty pull request head: ce0118c2895e6ed8011bc13c513f84cd8d405905
+
+[[files]]
+path = "Cargo.lock"
+status = "modified"
+patch = "patches/Cargo.lock.patch"
+head = "head/Cargo.lock"
+additions = 1
+deletions = 0
+
+[[files]]
+path = "Cargo.toml"
+status = "modified"
+patch = "patches/Cargo.toml.patch"
+head = "head/Cargo.toml"
+additions = 1
+deletions = 0
+
+[[files]]
+path = "crates/hexeract-core/src/error.rs"
+status = "modified"
+patch = "patches/crates/hexeract-core/src/error.rs.patch"
+head = "head/crates/hexeract-core/src/error.rs"
+additions = 116
+deletions = 0
+
+[[files]]
+path = "crates/hexeract-core/src/lib.rs"
+status = "modified"
+patch = "patches/crates/hexeract-core/src/lib.rs.patch"
+head = "head/crates/hexeract-core/src/lib.rs"
+additions = 1
+deletions = 1
+
+[[files]]
+path = "crates/hexeract-mediator/Cargo.toml"
+status = "modified"
+patch = "patches/crates/hexeract-mediator/Cargo.toml.patch"
+head = "head/crates/hexeract-mediator/Cargo.toml"
+additions = 2
+deletions = 1
+
+[[files]]
+path = "crates/hexeract-mediator/src/erased.rs"
+status = "modified"
+patch = "patches/crates/hexeract-mediator/src/erased.rs.patch"
+head = "head/crates/hexeract-mediator/src/erased.rs"
+additions = 9
+deletions = 0
+
+[[files]]
+path = "crates/hexeract-mediator/src/lib.rs"
+status = "modified"
+patch = "patches/crates/hexeract-mediator/src/lib.rs.patch"
+head = "head/crates/hexeract-mediator/src/lib.rs"
+additions = 174
+deletions = 29
+
+[[files]]
+path = "docs/architecture/mediator-flow.md"
+status = "modified"
+patch = "patches/docs/architecture/mediator-flow.md.patch"
+head = "head/docs/architecture/mediator-flow.md"
+additions = 15
+deletions = 15
+
+[[files]]
+path = "docs/concepts/mediator-cqrs.md"
+status = "modified"
+patch = "patches/docs/concepts/mediator-cqrs.md.patch"
+head = "head/docs/concepts/mediator-cqrs.md"
+additions = 2
+deletions = 2
+
+[[files]]
+path = "docs/cookbook/notification-fan-out.md"
+status = "modified"
+patch = "patches/docs/cookbook/notification-fan-out.md.patch"
+head = "head/docs/cookbook/notification-fan-out.md"
+additions = 9
+deletions = 6
+
+[[files]]
+path = "docs/migration/from-mediatr.md"
+status = "modified"
+patch = "patches/docs/migration/from-mediatr.md.patch"
+head = "head/docs/migration/from-mediatr.md"
+additions = 1
+deletions = 1
+
+[[files]]
+path = "docs/migration/from-wolverine.md"
+status = "modified"
+patch = "patches/docs/migration/from-wolverine.md.patch"
+head = "head/docs/migration/from-wolverine.md"
+additions = 0
+deletions = 1
+
+[[files]]
+path = "docs/reference/hexeract-mediator.md"
+status = "modified"
+patch = "patches/docs/reference/hexeract-mediator.md.patch"
+head = "head/docs/reference/hexeract-mediator.md"
+additions = 1
+deletions = 1
+
+# A handler that panics unwinds through `join_all`: its siblings are dropped and
+# the caller gets a panic instead of the aggregated `PublishFailed` the docs
+# promise. Fixed by #601.
+[[expected_bugs]]
+file = "crates/hexeract-mediator/src/lib.rs"
+lines = [492, 506]
+keywords = ["panic", "unwind", "catch_unwind"]

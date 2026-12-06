@@ -1,0 +1,36 @@
+origin = "real"
+pull_request = "nubster-opensources/isochron#25"
+fix_commit = "deafc6a92c5d3f9c6951ff5ea612c8c57268a804"
+# Faulty pull request head: 06f4a9f6d4fe0253d3505326041975ca6b7175a2
+
+[[files]]
+path = "CHANGELOG.md"
+status = "modified"
+patch = "patches/CHANGELOG.md.patch"
+head = "head/CHANGELOG.md"
+additions = 2
+deletions = 0
+
+[[files]]
+path = "src/describe.rs"
+status = "modified"
+patch = "patches/src/describe.rs.patch"
+head = "head/src/describe.rs"
+additions = 37
+deletions = 10
+
+[[files]]
+path = "src/expression.rs"
+status = "modified"
+patch = "patches/src/expression.rs.patch"
+head = "head/src/expression.rs"
+additions = 69
+deletions = 1
+
+# Equality and hash still compare how the expression was written
+# (`has_seconds`, `dom_restricted`, `dow_restricted`), so expressions that fire
+# at the same instants are not equal. Fixed by #74.
+[[expected_bugs]]
+file = "src/expression.rs"
+lines = [40, 58]
+keywords = ["syntactic", "syntax", "semantic", "equivalent", "same instants", "same schedule", "spelling", "not equal", "unequal", "same times", "fire at the same"]
