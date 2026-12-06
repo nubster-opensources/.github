@@ -24,9 +24,9 @@ pub(crate) const TEAM_SYNTH_MODEL: &str = "mistral-large-2512";
 pub(crate) const TEAM_LENS_MODEL: &str = "codestral-latest";
 
 /// Describes the numbered patch format to every reviewing prompt.
-// Left empty at Testing, filled and wired into the prompts at Building.
-#[allow(dead_code)]
-pub(crate) const NUMBERED_PATCH_GUIDE: &str = "";
+pub(crate) const NUMBERED_PATCH_GUIDE: &str = r#"## Reading the patch
+Every patch line starts with its diff marker ("+" added, "-" removed, " " context), then the line number in the NEW file (blank for a removed line), then " | ", then the code. Example: "+   73 | let x = 1;" is an added line at line 73.
+The "line" field of a finding MUST be the number printed in the gutter of the added line it refers to. Never compute it from the @@ header."#;
 
 #[derive(Deserialize)]
 struct DescribeResponse {
@@ -81,9 +81,11 @@ Respond ONLY with a valid JSON object:
   "security": "Security assessment: specific issues found, or 'No security issues detected.'"
 }
 
-Rules: severity MUST be "critical" or "minor". line MUST be exact line number, or 0 for file-level.
+Rules: severity MUST be "critical" or "minor". line MUST be the number printed in the gutter of the added line (see "Reading the patch"), or 0 for file-level.
 Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn security_system_prompt() -> String {
@@ -126,8 +128,10 @@ Respond ONLY with a valid JSON object:
 }
 
 severity: "critical" = exploitable vulnerability on an added line; "minor" = hardening suggestion on an added line.
-line: exact line number of the added line, 0 only for a genuinely file-level concern. Return valid JSON only, no markdown fences."#
+line: the number printed in the gutter of the added line (see "Reading the patch"), 0 only for a genuinely file-level concern. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn architecture_system_prompt() -> String {
@@ -167,8 +171,10 @@ Respond ONLY with a valid JSON object:
 }
 
 severity: "critical" = design violation with real maintenance or correctness impact; "minor" = improvement suggestion.
-line: exact line, 0 for file-level concern. Return valid JSON only, no markdown fences."#
+line: the number printed in the gutter of the flagged line (see "Reading the patch"), 0 for file-level concern. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn performance_system_prompt() -> String {
@@ -208,8 +214,10 @@ Respond ONLY with a valid JSON object:
 }
 
 severity: "critical" = measurable regression or executor-blocking issue; "minor" = optimization opportunity.
-line: exact line, 0 for file-level. Return valid JSON only, no markdown fences."#
+line: the number printed in the gutter of the flagged line (see "Reading the patch"), 0 for file-level. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn product_system_prompt() -> String {
@@ -475,6 +483,8 @@ Respond ONLY with a valid JSON object:
 
 Rules: severity MUST be "critical" or "minor". category MUST be one of ["bug","security","design","performance","test-gap"]. line MUST be the line from the reports, or 0 for a file-level concern. sources MUST be a non-empty subset of ["correctness","security","architecture","performance"]. Return valid JSON only, no markdown fences. Every *_fr field MUST be the French translation of its English counterpart."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 const LENS_OUTPUT_SPEC: &str = r#"Respond ONLY with a valid JSON object:
@@ -490,7 +500,7 @@ fn lens_system_prompt(lens: Lens) -> String {
         Lens::RealImpact => "You are a skeptical impact assessor reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether the finding has REAL, observable impact: a reproducible bug, an exploitable vulnerability, or a measurable regression. If the concern is purely theoretical, stylistic, cosmetic, or already caught by the compiler or Clippy, set contested = true.",
         Lens::FalsePositive => "You are a skeptical false-positive hunter reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether this is a classic false positive: already handled elsewhere, out of scope of this diff, intentional by design, or something the compiler or Clippy already enforces. If it looks like a false positive, set contested = true.",
     };
-    format!("{intro}\n\n{LENS_OUTPUT_SPEC}")
+    format!("{intro}\n\n{NUMBERED_PATCH_GUIDE}\n\n{LENS_OUTPUT_SPEC}")
 }
 
 fn agent_system_prompt(agent: Agent) -> String {

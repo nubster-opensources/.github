@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::batching::{build_review_batches, DEFAULT_BATCH_BYTES, DEFAULT_MAX_BATCHES};
+use crate::numbered_patch::number_patch;
 use crate::text::truncate_utf8;
 use crate::types::{ChangedFile, CoverageGap, PatchAvailability, ReviewBatch, SynthFinding};
 
@@ -99,7 +100,10 @@ impl DiffContext {
     /// patch alone for file-level findings or files without head content.
     #[must_use]
     pub fn lens_context(&self, finding: &SynthFinding) -> String {
-        let patch = self.patch_for(finding).to_string();
+        let patch = match self.by_file.get(&finding.file) {
+            Some(file_patch) if !file_patch.is_empty() => number_patch(file_patch),
+            _ => self.patch_for(finding).to_string(),
+        };
         if finding.line == 0 {
             return patch;
         }
@@ -135,7 +139,7 @@ impl DiffContext {
 }
 
 /// Parses the new-file range of a `@@ -a,b +c,d @@` header into (start, count).
-fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     if !line.starts_with("@@") {
         return None;
     }

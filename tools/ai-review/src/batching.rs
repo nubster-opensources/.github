@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::numbered_patch::number_patch;
 use crate::types::{
     ChangedFile, CoverageGap, CoverageGapKind, PatchAvailability, ReviewBatch, ReviewPriority,
 };
@@ -132,6 +133,8 @@ fn units_for_patch(
     max_batch_bytes: usize,
     gaps: &mut Vec<CoverageGap>,
 ) -> Vec<ReviewUnit> {
+    let numbered = number_patch(patch);
+    let patch = numbered.as_str();
     let header = format!("--- {}\n", file.path);
     if header.len() >= max_batch_bytes {
         gaps.push(CoverageGap {
@@ -748,7 +751,7 @@ mod tests {
             ),
         ];
 
-        let plan = build_review_batches(&files, 40, 1);
+        let plan = build_review_batches(&files, 50, 1);
 
         let evicted: Vec<&str> = plan
             .gaps
