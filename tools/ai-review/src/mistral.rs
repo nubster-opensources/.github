@@ -23,6 +23,34 @@ pub(crate) const TEAM_SYNTH_MODEL: &str = "mistral-large-2512";
 /// Model used by the adversarial lenses in team mode.
 pub(crate) const TEAM_LENS_MODEL: &str = "codestral-latest";
 
+macro_rules! patch_gutter_format {
+    () => {
+        r#"## Reading the patch
+Every patch line starts with its diff marker ("+" added, "-" removed, " " context), then the line number in the NEW file (blank for a removed line), then " | ", then the code. Example: "+   73 | let x = 1;" is an added line at line 73."#
+    };
+}
+
+macro_rules! patch_line_rule {
+    () => {
+        r#"The "line" field of a finding MUST be the number printed in the gutter of the added line it refers to. Never compute it from the @@ header."#
+    };
+}
+
+/// Explains how to read the line-number gutter of a numbered patch.
+pub(crate) const PATCH_GUTTER_FORMAT: &str = patch_gutter_format!();
+
+/// Keeps the gutter out of the text the product and describe modes write.
+const GUTTER_COPY_BAN: &str =
+    "In your answer, never copy the gutter or the line numbers; describe the code in your own words.";
+
+/// Describes the numbered patch format to every reviewing prompt.
+pub(crate) const NUMBERED_PATCH_GUIDE: &str = concat!(
+    patch_gutter_format!(),
+    "
+",
+    patch_line_rule!()
+);
+
 #[derive(Deserialize)]
 struct DescribeResponse {
     body: String,
@@ -76,9 +104,11 @@ Respond ONLY with a valid JSON object:
   "security": "Security assessment: specific issues found, or 'No security issues detected.'"
 }
 
-Rules: severity MUST be "critical" or "minor". line MUST be exact line number, or 0 for file-level.
+Rules: severity MUST be "critical" or "minor". line MUST be the number printed in the gutter of the added line (see "Reading the patch"), or 0 for file-level.
 Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn security_system_prompt() -> String {
@@ -121,8 +151,10 @@ Respond ONLY with a valid JSON object:
 }
 
 severity: "critical" = exploitable vulnerability on an added line; "minor" = hardening suggestion on an added line.
-line: exact line number of the added line, 0 only for a genuinely file-level concern. Return valid JSON only, no markdown fences."#
+line: the number printed in the gutter of the added line (see "Reading the patch"), 0 only for a genuinely file-level concern. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn architecture_system_prompt() -> String {
@@ -162,8 +194,10 @@ Respond ONLY with a valid JSON object:
 }
 
 severity: "critical" = design violation with real maintenance or correctness impact; "minor" = improvement suggestion.
-line: exact line, 0 for file-level concern. Return valid JSON only, no markdown fences."#
+line: the number printed in the gutter of the flagged line (see "Reading the patch"), 0 for file-level concern. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn performance_system_prompt() -> String {
@@ -203,8 +237,10 @@ Respond ONLY with a valid JSON object:
 }
 
 severity: "critical" = measurable regression or executor-blocking issue; "minor" = optimization opportunity.
-line: exact line, 0 for file-level. Return valid JSON only, no markdown fences."#
+line: the number printed in the gutter of the flagged line (see "Reading the patch"), 0 for file-level. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn product_system_prompt() -> String {
@@ -255,6 +291,13 @@ Answer ONLY with a valid JSON object:
 
 Be direct, constructive and free of technical jargon. Valid JSON only, no markdown fences."#
         .to_string()
+        + "
+
+"
+        + PATCH_GUTTER_FORMAT
+        + "
+"
+        + GUTTER_COPY_BAN
 }
 
 fn describe_system_prompt() -> String {
@@ -265,6 +308,13 @@ Analyze the diff and return ONLY a valid JSON object:
 }
 Return valid JSON only, no markdown fences."#
         .to_string()
+        + "
+
+"
+        + PATCH_GUTTER_FORMAT
+        + "
+"
+        + GUTTER_COPY_BAN
 }
 
 async fn call_analysis_mode<M: LanguageModel>(
@@ -470,6 +520,8 @@ Respond ONLY with a valid JSON object:
 
 Rules: severity MUST be "critical" or "minor". category MUST be one of ["bug","security","design","performance","test-gap"]. line MUST be the line from the reports, or 0 for a file-level concern. sources MUST be a non-empty subset of ["correctness","security","architecture","performance"]. Return valid JSON only, no markdown fences. Every *_fr field MUST be the French translation of its English counterpart."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 const LENS_OUTPUT_SPEC: &str = r#"Respond ONLY with a valid JSON object:
@@ -485,7 +537,7 @@ fn lens_system_prompt(lens: Lens) -> String {
         Lens::RealImpact => "You are a skeptical impact assessor reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether the finding has REAL, observable impact: a reproducible bug, an exploitable vulnerability, or a measurable regression. If the concern is purely theoretical, stylistic, cosmetic, or already caught by the compiler or Clippy, set contested = true.",
         Lens::FalsePositive => "You are a skeptical false-positive hunter reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether this is a classic false positive: already handled elsewhere, out of scope of this diff, intentional by design, or something the compiler or Clippy already enforces. If it looks like a false positive, set contested = true.",
     };
-    format!("{intro}\n\n{LENS_OUTPUT_SPEC}")
+    format!("{intro}\n\n{NUMBERED_PATCH_GUIDE}\n\n{LENS_OUTPUT_SPEC}")
 }
 
 fn agent_system_prompt(agent: Agent) -> String {
@@ -614,6 +666,63 @@ mod tests {
     use crate::test_support::ScriptedModel;
     use crate::types::{Agent, Lens};
 
+    fn numbered_patch_guide() -> &'static str {
+        std::hint::black_box(NUMBERED_PATCH_GUIDE)
+    }
+
+    #[test]
+    fn the_guide_is_the_gutter_format_then_the_line_rule() {
+        assert_eq!(
+            NUMBERED_PATCH_GUIDE,
+            format!(
+                "{PATCH_GUTTER_FORMAT}
+{}",
+                patch_line_rule!()
+            )
+        );
+    }
+
+    #[test]
+    fn product_and_describe_prompts_explain_the_gutter_without_the_line_rule() {
+        assert!(!std::hint::black_box(PATCH_GUTTER_FORMAT).is_empty());
+        for prompt in [product_system_prompt(), describe_system_prompt()] {
+            assert!(prompt.contains(PATCH_GUTTER_FORMAT));
+            assert!(!prompt.contains(patch_line_rule!()));
+            assert!(prompt.contains("never copy the gutter"));
+        }
+    }
+
+    #[tokio::test]
+    async fn review_mode_receives_the_numbered_full_diff() {
+        use crate::diff_context::DiffContext;
+        use crate::test_support::source_file;
+
+        let model = ScriptedModel::new(|_| {
+            Ok(r#"{"summary":"s","strengths":[],"findings":[],"security":"none"}"#.to_string())
+        });
+        let context = DiffContext::from_changed_files(
+            vec![source_file(
+                "src/lib.rs",
+                "@@ -1,2 +1,3 @@\n fn main() {\n+    init();\n }",
+            )],
+            None,
+        )
+        .expect("context");
+
+        call_review(&model, "m", &context.full)
+            .await
+            .expect("review call");
+
+        let requests = model.requests();
+        let user = &requests[0].messages[1].content;
+        assert!(user.contains(
+            "--- src/lib.rs\n@@ -1,2 +1,3 @@\n     1 | fn main() {\n+    2 |     init();"
+        ));
+        assert!(requests[0].messages[0]
+            .content
+            .contains(numbered_patch_guide()));
+    }
+
     #[tokio::test]
     async fn lens_calls_carry_their_purpose_model_and_temperature() {
         let model =
@@ -659,6 +768,53 @@ mod tests {
         let message = synthesis_user_message(&diff, &[]);
         assert!(message.ends_with("TAIL_SENTINEL"));
         assert!(message.contains(&diff));
+    }
+
+    #[test]
+    fn the_numbered_patch_guide_is_not_empty() {
+        assert!(!numbered_patch_guide().trim().is_empty());
+    }
+
+    #[test]
+    fn every_agent_prompt_carries_the_numbered_patch_guide() {
+        assert!(
+            !numbered_patch_guide().is_empty(),
+            "an empty guide proves nothing"
+        );
+        for agent in [
+            Agent::Correctness,
+            Agent::Security,
+            Agent::Architecture,
+            Agent::Performance,
+        ] {
+            assert!(
+                agent_system_prompt(agent).contains(NUMBERED_PATCH_GUIDE),
+                "{agent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_synthesis_prompt_carries_the_numbered_patch_guide() {
+        assert!(
+            !numbered_patch_guide().is_empty(),
+            "an empty guide proves nothing"
+        );
+        assert!(synthesis_system_prompt().contains(NUMBERED_PATCH_GUIDE));
+    }
+
+    #[test]
+    fn every_lens_prompt_carries_the_numbered_patch_guide() {
+        assert!(
+            !numbered_patch_guide().is_empty(),
+            "an empty guide proves nothing"
+        );
+        for lens in [Lens::CodeConfirms, Lens::RealImpact, Lens::FalsePositive] {
+            assert!(
+                lens_system_prompt(lens).contains(NUMBERED_PATCH_GUIDE),
+                "{lens:?}"
+            );
+        }
     }
 
     #[test]
