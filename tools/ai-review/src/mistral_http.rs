@@ -17,13 +17,11 @@ const RETRY_DELAY_MILLIS: u64 = 250;
 /// Maximum duration of one Mistral API request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Maximum duration of one synthesis request.
+/// Maximum duration of one request to a model that reasons before answering.
 ///
-/// Synthesis reads every specialist report plus the whole batch diff and runs
-/// on the larger model, so it answers far slower than the other calls. Under
-/// the shared 30 second bound every synthesis timed out and the team review
-/// came back incomplete.
-const SYNTHESIS_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// Such a model does not fit in 30 seconds: this is what broke the synthesis
+/// on 2026-11-30. It bounds synthesis, agents, lenses and analysis.
+const REASONING_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Mistral chat-completion API adapter for the [`LanguageModel`] port.
 pub struct MistralHttp {
@@ -76,12 +74,11 @@ impl LanguageModel for MistralHttp {
 /// Returns how long one request made for `purpose` may last.
 fn request_timeout(purpose: CallPurpose) -> Duration {
     match purpose {
-        CallPurpose::Synthesis => SYNTHESIS_REQUEST_TIMEOUT,
-        CallPurpose::Analysis
+        CallPurpose::Synthesis
+        | CallPurpose::Analysis
         | CallPurpose::Agent(_)
-        | CallPurpose::Lens(_)
-        | CallPurpose::Product
-        | CallPurpose::Describe => REQUEST_TIMEOUT,
+        | CallPurpose::Lens(_) => REASONING_REQUEST_TIMEOUT,
+        CallPurpose::Product | CallPurpose::Describe => REQUEST_TIMEOUT,
     }
 }
 
@@ -511,19 +508,17 @@ mod tests {
     }
 
     #[test]
-    fn synthesis_waits_longer_than_the_other_calls() {
-        assert!(SYNTHESIS_REQUEST_TIMEOUT > REQUEST_TIMEOUT);
-        assert_eq!(
-            request_timeout(CallPurpose::Synthesis),
-            SYNTHESIS_REQUEST_TIMEOUT
-        );
+    fn reasoning_calls_wait_longer_than_the_prose_calls() {
+        assert!(REASONING_REQUEST_TIMEOUT > REQUEST_TIMEOUT);
         for purpose in [
+            CallPurpose::Synthesis,
             CallPurpose::Analysis,
             CallPurpose::Agent(Agent::Security),
             CallPurpose::Lens(Lens::RealImpact),
-            CallPurpose::Product,
-            CallPurpose::Describe,
         ] {
+            assert_eq!(request_timeout(purpose), REASONING_REQUEST_TIMEOUT);
+        }
+        for purpose in [CallPurpose::Product, CallPurpose::Describe] {
             assert_eq!(request_timeout(purpose), REQUEST_TIMEOUT);
         }
     }

@@ -16,13 +16,13 @@ Security policy: [GitHub Action pinning](docs/ACTION_PINNING_POLICY.md).
 
 | Mode | What it does | Model |
 | --- | --- | --- |
-| `review` | General code review (bugs, logic, security summary) | codestral |
-| `security` | Security-focused audit | codestral |
-| `architecture` | Architecture and design review | codestral |
-| `performance` | Performance review | codestral |
-| `product` | Product, compliance and developer-experience review | mistral-small |
-| `describe` | Fills an empty PR description from the diff | mistral-small |
-| `team` | Multi-agent review: four specialist agents run in parallel, a synthesis step merges and deduplicates their findings, then every finding is checked by a three-lens adversarial vote before a deterministic verdict | codestral + mistral-large |
+| `review` | General code review (bugs, logic, security summary) | `mistral-large-4-0` |
+| `security` | Security-focused audit | `mistral-large-4-0` |
+| `architecture` | Architecture and design review | `mistral-large-4-0` |
+| `performance` | Performance review | `mistral-large-4-0` |
+| `product` | Product, compliance and developer-experience review | `mistral-small-2603` |
+| `describe` | Fills an empty PR description from the diff | `mistral-small-2603` |
+| `team` | Multi-agent review: four specialist agents run in parallel, a synthesis step merges and deduplicates their findings, then every finding is checked by a three-lens adversarial vote before a deterministic verdict | `mistral-large-4-0` + `mistral-large-2512` |
 
 The reviewer follows every page of GitHub's changed-file response. In `team`
 mode it splits large textual patches into bounded UTF-8-safe batches without

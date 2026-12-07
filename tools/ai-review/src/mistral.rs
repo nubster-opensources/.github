@@ -14,7 +14,12 @@ use crate::types::{Agent, Lens, LensVerdict, ReviewResponse, Severity, SynthRepo
 const MAX_DIFF_BYTES: usize = 20_000;
 
 /// Model of the specialist agents, the lenses and the single-pass code modes.
-pub(crate) const CODE_REVIEW_MODEL: &str = "codestral-latest";
+///
+/// Mistral Large 4, which always reasons before answering. It replaces
+/// Codestral 25.08, retired by the provider on 2026-12-31. Pinned to a
+/// versioned id because a `-latest` alias moved silently and broke the
+/// review twice.
+pub(crate) const CODE_REVIEW_MODEL: &str = "mistral-large-4-0";
 /// Model used by the four specialist agents in team mode.
 pub(crate) const TEAM_AGENT_MODEL: &str = CODE_REVIEW_MODEL;
 /// Model used by the synthesis step in team mode (stronger cross-report reasoning).
@@ -27,12 +32,17 @@ pub(crate) const TEAM_SYNTH_MODEL: &str = "mistral-large-2512";
 /// Model used by the adversarial lenses in team mode.
 pub(crate) const TEAM_LENS_MODEL: &str = CODE_REVIEW_MODEL;
 /// Model of the prose modes (describe, product).
-pub(crate) const PROSE_MODEL: &str = "mistral-small-latest";
+///
+/// Mistral Small 4, pinned instead of the `mistral-small-latest` alias.
+pub(crate) const PROSE_MODEL: &str = "mistral-small-2603";
 
-/// Reasoning effort to request from `model`: `Low` for a model that always
-/// reasons (bounded latency and billed thinking tokens), `None` otherwise.
-pub(crate) fn reasoning_effort_for(_model: &str) -> Option<ReasoningEffort> {
-    None
+/// Reasoning effort to request from `model`.
+///
+/// Large 4 always reasons and defaults to high effort. Low is the least it
+/// accepts and bounds both latency and the billed thinking tokens. A model
+/// that does not reason gets no field.
+pub(crate) fn reasoning_effort_for(model: &str) -> Option<ReasoningEffort> {
+    (model == CODE_REVIEW_MODEL).then_some(ReasoningEffort::Low)
 }
 
 macro_rules! patch_gutter_format {
@@ -939,9 +949,8 @@ mod tests {
             Some(ReasoningEffort::Low)
         );
 
-        let synthesis_model = ScriptedModel::new(|_| {
-            Ok(r#"{"summary":"s","strengths":[],"findings":[],"security":"none"}"#.to_string())
-        });
+        let synthesis_model =
+            ScriptedModel::new(|_| Ok(r#"{"executive_summary":"s","findings":[]}"#.to_string()));
         call_synthesis(&synthesis_model, "diff", &[])
             .await
             .expect("synthesis");
