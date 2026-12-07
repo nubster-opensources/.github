@@ -524,6 +524,14 @@ Rules: severity MUST be "critical" or "minor". category MUST be one of ["bug","s
         + NUMBERED_PATCH_GUIDE
 }
 
+// Skeleton: the text lands with the green commit, this allow goes with it.
+#[allow(dead_code)]
+const LENS_EVIDENCE_RULES: &str = "";
+
+// Skeleton: the text lands with the green commit, this allow goes with it.
+#[allow(dead_code)]
+const FINDING_SCOPE_RULES: &str = "";
+
 const LENS_OUTPUT_SPEC: &str = r#"Respond ONLY with a valid JSON object:
 { "contested": true, "reason": "one-sentence English justification grounded in the shown code", "reason_fr": "same justification in French" }
 
@@ -820,5 +828,90 @@ mod tests {
     #[test]
     fn the_synthesis_model_is_a_dated_release_not_an_alias() {
         assert!(!TEAM_SYNTH_MODEL.ends_with("-latest"));
+    }
+
+    const ALL_LENSES: [Lens; 3] = [Lens::CodeConfirms, Lens::RealImpact, Lens::FalsePositive];
+    const ALL_AGENTS: [Agent; 4] = [
+        Agent::Correctness,
+        Agent::Security,
+        Agent::Architecture,
+        Agent::Performance,
+    ];
+
+    #[test]
+    fn the_lens_evidence_rules_are_not_empty() {
+        assert!(!std::hint::black_box(LENS_EVIDENCE_RULES).trim().is_empty());
+    }
+
+    #[test]
+    fn the_finding_scope_rules_are_not_empty() {
+        assert!(!std::hint::black_box(FINDING_SCOPE_RULES).trim().is_empty());
+    }
+
+    #[test]
+    fn every_lens_prompt_carries_the_evidence_rules() {
+        assert!(!std::hint::black_box(LENS_EVIDENCE_RULES).is_empty());
+        for lens in ALL_LENSES {
+            assert!(
+                lens_system_prompt(lens).contains(LENS_EVIDENCE_RULES),
+                "{lens:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_evidence_rules_stay_out_of_every_other_prompt() {
+        assert!(!std::hint::black_box(LENS_EVIDENCE_RULES).is_empty());
+        for agent in ALL_AGENTS {
+            assert!(
+                !agent_system_prompt(agent).contains(LENS_EVIDENCE_RULES),
+                "{agent:?}"
+            );
+        }
+        assert!(!synthesis_system_prompt().contains(LENS_EVIDENCE_RULES));
+        assert!(!product_system_prompt().contains(LENS_EVIDENCE_RULES));
+        assert!(!describe_system_prompt().contains(LENS_EVIDENCE_RULES));
+    }
+
+    #[test]
+    fn every_agent_prompt_carries_the_finding_scope_rules() {
+        assert!(!std::hint::black_box(FINDING_SCOPE_RULES).is_empty());
+        for agent in ALL_AGENTS {
+            assert!(
+                agent_system_prompt(agent).contains(FINDING_SCOPE_RULES),
+                "{agent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_finding_scope_rules_stay_out_of_every_other_prompt() {
+        assert!(!std::hint::black_box(FINDING_SCOPE_RULES).is_empty());
+        for lens in ALL_LENSES {
+            assert!(
+                !lens_system_prompt(lens).contains(FINDING_SCOPE_RULES),
+                "{lens:?}"
+            );
+        }
+        assert!(!synthesis_system_prompt().contains(FINDING_SCOPE_RULES));
+        assert!(!product_system_prompt().contains(FINDING_SCOPE_RULES));
+        assert!(!describe_system_prompt().contains(FINDING_SCOPE_RULES));
+    }
+
+    #[test]
+    fn the_correctness_prompt_no_longer_demands_tests_for_public_functions() {
+        assert!(!agent_system_prompt(Agent::Correctness).contains("must have tests"));
+    }
+
+    #[test]
+    fn the_real_impact_intro_counts_a_weakened_security_property() {
+        assert!(lens_system_prompt(Lens::RealImpact).contains("weakened security property"));
+    }
+
+    #[test]
+    fn the_false_positive_intro_accepts_design_intent_only_when_the_code_shows_it() {
+        let prompt = lens_system_prompt(Lens::FalsePositive);
+        assert!(prompt.contains("intentional by design"));
+        assert!(prompt.contains("shown by the code"));
     }
 }
