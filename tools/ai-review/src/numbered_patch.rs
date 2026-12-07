@@ -163,6 +163,17 @@ mod tests {
     }
 
     #[test]
+    fn an_addition_after_a_no_newline_marker_keeps_exact_numbers() {
+        let patch = "@@ -3,2 +3,3 @@\n keep\n-last\n\\ No newline at end of file\n+last\n+more\n";
+        let expected = "@@ -3,2 +3,3 @@\n     3 | keep\n-      | last\n\\ No newline at end of file\n+    4 | last\n+    5 | more\n";
+        let numbered = number_patch(patch);
+        assert_eq!(numbered, expected);
+        assert!(numbered.ends_with('\n'));
+        assert_eq!(printed_added_numbers(&numbered), parse_added_lines(patch));
+        assert_eq!(parse_added_lines(patch), BTreeSet::from([4, 5]));
+    }
+
+    #[test]
     fn text_before_the_first_hunk_is_unchanged() {
         let numbered = number_patch(PREAMBLE);
         assert!(numbered.starts_with(

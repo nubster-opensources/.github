@@ -586,6 +586,14 @@ fn is_vote_settled(votes: &[LensVerdict]) -> bool {
         || votes.len() >= LENSES.len()
 }
 
+/// Tells whether the lenses that have not answered can still change the
+/// outcome when `lens_count` lenses are expected.
+#[cfg_attr(not(test), allow(dead_code))]
+fn is_vote_settled_among(votes: &[LensVerdict], lens_count: usize) -> bool {
+    let _ = (votes, lens_count);
+    false
+}
+
 /// Aggregates the lens votes for one finding by majority of confirmations: a
 /// finding is confirmed when at least `MIN_CONFIRM_VOTES` lenses confirm it,
 /// whatever the dissent. Otherwise it stays contested, which fails closed when
@@ -736,6 +744,7 @@ mod tests {
     const FINDING_ON_ADDED_LINE: &str = r#"{"file":"src/lib.rs","line":2,"severity":"critical","category":"bug","message":"init can panic"}"#;
     const FINDING_ON_CONTEXT_LINE: &str = r#"{"file":"src/lib.rs","line":1,"severity":"critical","category":"bug","message":"main is wrong"}"#;
     const CONFIRMING_LENS: &str = r#"{"contested":false,"reason":"confirmed"}"#;
+    const CONTESTING_LENS: &str = r#"{"contested":true,"reason":"not a defect"}"#;
 
     fn synthesis_with(findings: &[&str]) -> String {
         format!(
@@ -948,6 +957,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_split_vote_with_a_failed_lens_contests_the_finding_and_blocks_the_cache() {
+        let model = scripted(
+            synthesis_with(&[FINDING_ON_ADDED_LINE]),
+            |lens| match lens {
+                Lens::CodeConfirms => Ok(CONFIRMING_LENS.to_string()),
+                Lens::RealImpact => Ok(CONTESTING_LENS.to_string()),
+                Lens::FalsePositive => anyhow::bail!("lens down"),
+            },
+        );
+        let context = review_context(vec![source_file("src/lib.rs", PATCH)]);
+
+        let review = reviewed(run_team_review(&model, &no_head_files(), input(context)).await);
+
+        assert!(review.scored[0].1.contested);
+        assert_eq!(review.cacheable, vec![false]);
+    }
+
+    #[tokio::test]
     async fn two_failing_agents_leave_the_review_incomplete() {
         let synthesis = synthesis_with(&[]);
         let model = Arc::new(ScriptedModel::new(
@@ -1107,6 +1134,24 @@ mod tests {
         assert!(!is_vote_settled(&[lens_vote(false)]));
         assert!(!is_vote_settled(&[lens_vote(true)]));
         assert!(!is_vote_settled(&[lens_vote(true), lens_vote(false)]));
+    }
+
+    #[test]
+    fn four_lenses_two_contestations_leave_two_confirmations_possible() {
+        let votes = [lens_vote(true), lens_vote(true)];
+        assert!(!is_vote_settled_among(&votes, 4));
+    }
+
+    #[test]
+    fn four_lenses_three_contestations_settle_the_vote() {
+        let votes = [lens_vote(true), lens_vote(true), lens_vote(true)];
+        assert!(is_vote_settled_among(&votes, 4));
+    }
+
+    #[test]
+    fn four_lenses_two_confirmations_settle_the_vote() {
+        let votes = [lens_vote(false), lens_vote(false)];
+        assert!(is_vote_settled_among(&votes, 4));
     }
 
     #[test]
