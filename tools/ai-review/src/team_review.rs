@@ -206,7 +206,7 @@ const MAX_VERIFIED_FINDINGS: usize = 15;
 const MAX_CONCURRENT_CALLS: usize = 6;
 /// The three adversarial lenses applied to every verified finding.
 const LENSES: [Lens; 3] = [Lens::CodeConfirms, Lens::RealImpact, Lens::FalsePositive];
-/// Minimum number of lens votes required before a finding may be confirmed.
+/// Minimum number of lens confirmations (majority of the three lenses) required to confirm a finding.
 const MIN_CONFIRM_VOTES: usize = 2;
 
 fn raw_finding_count(batch_runs: &[BatchRun]) -> usize {
@@ -562,7 +562,7 @@ async fn verify_findings<M: LanguageModel>(
     let cacheable = prefilled
         .iter()
         .enumerate()
-        .map(|(idx, pre)| pre.is_some() || votes[idx].len() >= MIN_CONFIRM_VOTES)
+        .map(|(idx, pre)| pre.is_some() || is_vote_settled(&votes[idx]))
         .collect();
     let verdicts = prefilled
         .into_iter()
@@ -575,21 +575,27 @@ async fn verify_findings<M: LanguageModel>(
     }
 }
 
-/// Placeholder until the vote rule is implemented.
-#[allow(dead_code)]
+/// Tells whether a missing lens can no longer change the outcome: at least
+/// `MIN_CONFIRM_VOTES` confirmations, at least as many contestations, or every
+/// lens has responded. Only a settled vote is safe to cache.
 fn is_vote_settled(votes: &[LensVerdict]) -> bool {
-    let _ = votes;
-    false
+    let contested_count = votes.iter().filter(|v| v.contested).count();
+    let confirmed_count = votes.len() - contested_count;
+    confirmed_count >= MIN_CONFIRM_VOTES
+        || contested_count >= MIN_CONFIRM_VOTES
+        || votes.len() >= LENSES.len()
 }
 
-/// Aggregates the lens votes for one finding with a strict quorum: a finding
-/// is confirmed only when at least `MIN_CONFIRM_VOTES` lenses responded and none
-/// of them contested it; any contestation or too few votes leaves it contested.
+/// Aggregates the lens votes for one finding by majority of confirmations: a
+/// finding is confirmed when at least `MIN_CONFIRM_VOTES` lenses confirm it,
+/// whatever the dissent. Otherwise it stays contested, which fails closed when
+/// too few lenses responded or when they are split.
 #[must_use]
 pub fn aggregate_lens_votes(votes: &[LensVerdict]) -> FindingVerdict {
     let total = votes.len();
     let contested_count = votes.iter().filter(|v| v.contested).count();
-    let contested = total < MIN_CONFIRM_VOTES || contested_count > 0;
+    let confirmed_count = total - contested_count;
+    let contested = confirmed_count < MIN_CONFIRM_VOTES;
     let (reasons, reasons_fr) = if total < MIN_CONFIRM_VOTES {
         (
             vec![format!(
@@ -599,7 +605,7 @@ pub fn aggregate_lens_votes(votes: &[LensVerdict]) -> FindingVerdict {
                 "verification insuffisante ({total} lentille(s) sur {MIN_CONFIRM_VOTES} requises)"
             )],
         )
-    } else if contested_count > 0 {
+    } else if contested {
         let reasons = votes
             .iter()
             .filter(|v| v.contested)

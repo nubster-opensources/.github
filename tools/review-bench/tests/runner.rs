@@ -14,6 +14,7 @@ const ONE_FINDING: &str = r#"{"executive_summary":"s","findings":[{"file":"src/l
 
 struct ScriptModel {
     synthesis: String,
+    /// When true, two of the three lenses contest, so the majority vote contests the finding.
     contested_lens: bool,
     failing_agent: bool,
     failing_security_agent: bool,
@@ -32,6 +33,9 @@ impl LanguageModel for ScriptModel {
             CallPurpose::Synthesis => Ok(self.synthesis.clone()),
             CallPurpose::Lens(Lens::FalsePositive) if self.contested_lens => {
                 Ok(r#"{"contested":true,"reason":"not reachable"}"#.to_string())
+            }
+            CallPurpose::Lens(Lens::RealImpact) if self.contested_lens => {
+                Ok(r#"{"contested":true,"reason":"no observable impact"}"#.to_string())
             }
             CallPurpose::Lens(_) => Ok(r#"{"contested":false,"reason":"ok"}"#.to_string()),
             other => anyhow::bail!("unexpected {other:?}"),
