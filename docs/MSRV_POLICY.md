@@ -2,7 +2,7 @@
 
 The Nubster open source fleet uses a shared Minimum Supported Rust Version
 (MSRV) baseline. For the August 2026 to January 2027 support cycle, that baseline
-is **Rust 1.89**.
+is **Rust 1.94**.
 
 ## Support window and cadence
 
@@ -17,7 +17,7 @@ is **Rust 1.89**.
   delivered on the current baseline. The same release and documentation rules
   still apply.
 
-The next scheduled review is February 2027. Until then, Rust 1.89 remains the
+The next scheduled review is February 2027. Until then, Rust 1.94 remains the
 fleet floor even when newer stable releases become available.
 
 ## Release contract
@@ -44,23 +44,23 @@ they must not delete, rename, or bypass `rust-toolchain.toml`.
 
 | Repository | MSRV | Decision |
 | --- | ---: | --- |
-| `lightshuttle` | 1.89 | 2026 fleet baseline |
-| `hexeract` | 1.89 | 2026 fleet baseline |
-| `nubster-cli` | 1.89 | 2026 fleet baseline |
-| `.github` review tool | 1.89 | 2026 fleet baseline |
-| `flaps` | 1.89 | 2026 fleet baseline |
-| `aerogram` | 1.89 | 2026 fleet baseline |
-| `eidosdb` | 1.89 | Baseline; also enables redb 4.x |
-| `isochron` | 1.89 | 2026 fleet baseline |
-| `egide` | 1.94 | Higher floor required by its current dependency set |
-| `nubster-oss-template` | 1.89 | Default for newly generated repositories |
+| `lightshuttle` | 1.94 | 2026 fleet baseline |
+| `hexeract` | 1.94 | 2026 fleet baseline |
+| `nubster-cli` | 1.94 | 2026 fleet baseline |
+| `.github` review tool | 1.94 | 2026 fleet baseline |
+| `flaps` | 1.94 | 2026 fleet baseline |
+| `aerogram` | 1.94 | 2026 fleet baseline |
+| `eidosdb` | 1.94 | Baseline; also enables redb 4.x |
+| `isochron` | 1.94 | 2026 fleet baseline |
+| `egide` | 1.94 | 2026 fleet baseline |
+| `nubster-oss-template` | 1.94 | Default for newly generated repositories |
 
 ## Blocked dependency decisions
 
 - `.github`: Octocrab is removed. It forced an unused JWT backend (an unpatched
   RSA advisory or an extra native toolchain) and the unmaintained `chrono`; the
   review tool calls the GitHub REST API through its own `reqwest` adapter.
-- `eidosdb`: proceed to redb 4.x on Rust 1.89, with an explicit redb v2-to-v3
+- `eidosdb`: proceed to redb 4.x on Rust 1.94, with an explicit redb v2-to-v3
   on-disk migration path.
 - `aerogram`: proceed to `cargo-deny-action` 2.1.1. Its container bootstrap
   installs the repository-pinned toolchain; the historical failed proposal
