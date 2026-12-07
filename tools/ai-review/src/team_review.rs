@@ -208,6 +208,7 @@ const MAX_CONCURRENT_CALLS: usize = 6;
 const LENSES: [Lens; 3] = [Lens::CodeConfirms, Lens::RealImpact, Lens::FalsePositive];
 /// Minimum number of lens confirmations (majority of the three lenses) required to confirm a finding.
 const MIN_CONFIRM_VOTES: usize = 2;
+const _: () = assert!(MIN_CONFIRM_VOTES <= LENSES.len());
 
 fn raw_finding_count(batch_runs: &[BatchRun]) -> usize {
     batch_runs
@@ -575,23 +576,22 @@ async fn verify_findings<M: LanguageModel>(
     }
 }
 
-/// Tells whether a missing lens can no longer change the outcome: at least
-/// `MIN_CONFIRM_VOTES` confirmations, at least as many contestations, or every
-/// lens has responded. Only a settled vote is safe to cache.
+/// Tells whether a missing lens can no longer change the outcome. Only a
+/// settled vote is safe to cache.
 fn is_vote_settled(votes: &[LensVerdict]) -> bool {
-    let contested_count = votes.iter().filter(|v| v.contested).count();
-    let confirmed_count = votes.len() - contested_count;
-    confirmed_count >= MIN_CONFIRM_VOTES
-        || contested_count >= MIN_CONFIRM_VOTES
-        || votes.len() >= LENSES.len()
+    is_vote_settled_among(votes, LENSES.len())
 }
 
 /// Tells whether the lenses that have not answered can still change the
-/// outcome when `lens_count` lenses are expected.
-#[cfg_attr(not(test), allow(dead_code))]
+/// outcome when `lens_count` lenses are expected. A finding is confirmed with
+/// `MIN_CONFIRM_VOTES` confirmations whatever the dissent, so the vote is
+/// settled once that many lenses confirm, or once so many contest that the
+/// missing ones can no longer reach `MIN_CONFIRM_VOTES` confirmations.
 fn is_vote_settled_among(votes: &[LensVerdict], lens_count: usize) -> bool {
-    let _ = (votes, lens_count);
-    false
+    let contested_count = votes.iter().filter(|v| v.contested).count();
+    let confirmed_count = votes.len() - contested_count;
+    confirmed_count >= MIN_CONFIRM_VOTES
+        || contested_count > lens_count.saturating_sub(MIN_CONFIRM_VOTES)
 }
 
 /// Aggregates the lens votes for one finding by majority of confirmations: a
