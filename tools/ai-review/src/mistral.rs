@@ -870,7 +870,7 @@ mod tests {
             ("TEAM_SYNTH_MODEL".to_string(), TEAM_SYNTH_MODEL),
             ("PROSE_MODEL".to_string(), PROSE_MODEL),
         ];
-        for mode in ALL_MODES {
+        for mode in crate::types::Mode::ALL {
             ids.push((format!("{mode:?}"), mode.mistral_model()));
         }
         for (source, id) in ids {
@@ -881,16 +881,6 @@ mod tests {
             assert!(!id.ends_with("-latest"), "{source}: {id} is an alias");
         }
     }
-
-    const ALL_MODES: [crate::types::Mode; 7] = [
-        crate::types::Mode::Review,
-        crate::types::Mode::Describe,
-        crate::types::Mode::Security,
-        crate::types::Mode::Architecture,
-        crate::types::Mode::Performance,
-        crate::types::Mode::Product,
-        crate::types::Mode::Team,
-    ];
 
     #[test]
     fn code_modes_use_the_code_review_model() {
@@ -921,7 +911,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_and_lens_requests_carry_the_reasoning_effort() {
+    async fn agent_and_lens_requests_carry_low_effort_and_synthesis_none() {
         let agent_model = ScriptedModel::new(|_| {
             Ok(r#"{"summary":"s","strengths":[],"findings":[],"security":"none"}"#.to_string())
         });

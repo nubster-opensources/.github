@@ -388,7 +388,7 @@ mod tests {
         let comment = render_global_comment(
             &r,
             3,
-            "codestral-latest",
+            "mistral-large-4-0",
             false,
             "<!-- ai-review-bot -->",
             "Code Review",
@@ -398,7 +398,7 @@ mod tests {
         assert!(comment.contains("Adds manifest parsing."));
         assert!(comment.contains("Strengths"));
         assert!(comment.contains("Security"));
-        assert!(comment.contains("codestral-latest"));
+        assert!(comment.contains("mistral-large-4-0"));
     }
 
     #[test]
@@ -407,7 +407,7 @@ mod tests {
         let comment = render_global_comment(
             &r,
             2,
-            "codestral-latest",
+            "mistral-large-4-0",
             false,
             "<!-- ai-security-bot -->",
             "Security Review",
@@ -422,7 +422,7 @@ mod tests {
         let comment = render_global_comment(
             &r,
             50,
-            "codestral-latest",
+            "mistral-large-4-0",
             true,
             "<!-- ai-review-bot -->",
             "Code Review",
@@ -517,7 +517,7 @@ mod tests {
             raw_count: 5,
             dedup_count: 3,
             capped: 0,
-            model: "codestral-latest + mistral-large-latest",
+            model: "mistral-large-4-0 + mistral-large-2512",
             coverage_gaps: &[],
         };
         let md = render_team_comment(&view);
@@ -557,7 +557,7 @@ mod tests {
             raw_count: 0,
             dedup_count: 0,
             capped: 0,
-            model: "codestral-latest + mistral-large-latest",
+            model: "mistral-large-4-0 + mistral-large-2512",
             coverage_gaps: &[],
         };
         let md = render_team_comment(&view);
