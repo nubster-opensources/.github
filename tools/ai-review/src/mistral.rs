@@ -5,14 +5,18 @@ use std::fmt::Write as _;
 use anyhow::Context;
 use serde::Deserialize;
 
-use crate::language_model::{CallPurpose, ChatRequest, LanguageModel, Message, ResponseFormat};
+use crate::language_model::{
+    CallPurpose, ChatRequest, LanguageModel, Message, ReasoningEffort, ResponseFormat,
+};
 use crate::text::truncate_utf8;
 use crate::types::{Agent, Lens, LensVerdict, ReviewResponse, Severity, SynthReport};
 
 const MAX_DIFF_BYTES: usize = 20_000;
 
+/// Model of the specialist agents, the lenses and the single-pass code modes.
+pub(crate) const CODE_REVIEW_MODEL: &str = "codestral-latest";
 /// Model used by the four specialist agents in team mode.
-pub(crate) const TEAM_AGENT_MODEL: &str = "codestral-latest";
+pub(crate) const TEAM_AGENT_MODEL: &str = CODE_REVIEW_MODEL;
 /// Model used by the synthesis step in team mode (stronger cross-report reasoning).
 ///
 /// Pinned to a dated release rather than an alias: when `mistral-large-latest`
@@ -21,7 +25,15 @@ pub(crate) const TEAM_AGENT_MODEL: &str = "codestral-latest";
 /// retires this release on 2027-04-30, so it must be replaced before then.
 pub(crate) const TEAM_SYNTH_MODEL: &str = "mistral-large-2512";
 /// Model used by the adversarial lenses in team mode.
-pub(crate) const TEAM_LENS_MODEL: &str = "codestral-latest";
+pub(crate) const TEAM_LENS_MODEL: &str = CODE_REVIEW_MODEL;
+/// Model of the prose modes (describe, product).
+pub(crate) const PROSE_MODEL: &str = "mistral-small-latest";
+
+/// Reasoning effort to request from `model`: `Low` for a model that always
+/// reasons (bounded latency and billed thinking tokens), `None` otherwise.
+pub(crate) fn reasoning_effort_for(_model: &str) -> Option<ReasoningEffort> {
+    None
+}
 
 macro_rules! patch_gutter_format {
     () => {
@@ -350,6 +362,7 @@ async fn call_analysis_mode<M: LanguageModel>(
             kind: "json_object",
         },
         temperature: 0.1,
+        reasoning_effort: reasoning_effort_for(model),
     };
 
     let raw = language_model.complete(&request).await?;
@@ -448,6 +461,7 @@ pub async fn call_product<M: LanguageModel>(
             kind: "json_object",
         },
         temperature: 0.3,
+        reasoning_effort: reasoning_effort_for(model),
     };
 
     let raw = language_model.complete(&request).await?;
@@ -482,6 +496,7 @@ pub async fn call_describe<M: LanguageModel>(
             kind: "json_object",
         },
         temperature: 0.3,
+        reasoning_effort: reasoning_effort_for(model),
     };
 
     let raw = language_model.complete(&request).await?;
@@ -625,6 +640,7 @@ pub async fn call_synthesis<M: LanguageModel>(
             kind: "json_object",
         },
         temperature: 0.2,
+        reasoning_effort: reasoning_effort_for(TEAM_SYNTH_MODEL),
     };
 
     let raw = language_model.complete(&request).await?;
@@ -667,6 +683,7 @@ pub async fn call_lens<M: LanguageModel>(
             kind: "json_object",
         },
         temperature: 0.0,
+        reasoning_effort: reasoning_effort_for(TEAM_LENS_MODEL),
     };
 
     let raw = language_model.complete(&request).await?;
@@ -835,8 +852,100 @@ mod tests {
     }
 
     #[test]
-    fn the_synthesis_model_is_a_dated_release_not_an_alias() {
-        assert!(!TEAM_SYNTH_MODEL.ends_with("-latest"));
+    fn every_model_id_is_pinned_to_a_version() {
+        let mut ids: Vec<(String, &str)> = vec![
+            ("CODE_REVIEW_MODEL".to_string(), CODE_REVIEW_MODEL),
+            ("TEAM_AGENT_MODEL".to_string(), TEAM_AGENT_MODEL),
+            ("TEAM_LENS_MODEL".to_string(), TEAM_LENS_MODEL),
+            ("TEAM_SYNTH_MODEL".to_string(), TEAM_SYNTH_MODEL),
+            ("PROSE_MODEL".to_string(), PROSE_MODEL),
+        ];
+        for mode in ALL_MODES {
+            ids.push((format!("{mode:?}"), mode.mistral_model()));
+        }
+        for (source, id) in ids {
+            assert!(
+                id.chars().any(|character| character.is_ascii_digit()),
+                "{source}: {id} carries no version"
+            );
+            assert!(!id.ends_with("-latest"), "{source}: {id} is an alias");
+        }
+    }
+
+    const ALL_MODES: [crate::types::Mode; 7] = [
+        crate::types::Mode::Review,
+        crate::types::Mode::Describe,
+        crate::types::Mode::Security,
+        crate::types::Mode::Architecture,
+        crate::types::Mode::Performance,
+        crate::types::Mode::Product,
+        crate::types::Mode::Team,
+    ];
+
+    #[test]
+    fn code_modes_use_the_code_review_model() {
+        use crate::types::Mode;
+
+        for mode in [
+            Mode::Review,
+            Mode::Security,
+            Mode::Architecture,
+            Mode::Performance,
+            Mode::Team,
+        ] {
+            assert_eq!(mode.mistral_model(), CODE_REVIEW_MODEL, "{mode:?}");
+        }
+        for mode in [Mode::Describe, Mode::Product] {
+            assert_eq!(mode.mistral_model(), PROSE_MODEL, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_reasoning_model_is_asked_for_low_effort() {
+        assert_eq!(
+            reasoning_effort_for(CODE_REVIEW_MODEL),
+            Some(ReasoningEffort::Low)
+        );
+        assert_eq!(reasoning_effort_for(TEAM_SYNTH_MODEL), None);
+        assert_eq!(reasoning_effort_for(PROSE_MODEL), None);
+    }
+
+    #[tokio::test]
+    async fn agent_and_lens_requests_carry_the_reasoning_effort() {
+        let agent_model = ScriptedModel::new(|_| {
+            Ok(r#"{"summary":"s","strengths":[],"findings":[],"security":"none"}"#.to_string())
+        });
+        call_agent(&agent_model, Agent::Security, "diff")
+            .await
+            .expect("agent report");
+        assert_eq!(
+            agent_model.requests()[0].reasoning_effort(),
+            Some(ReasoningEffort::Low)
+        );
+
+        let lens_model =
+            ScriptedModel::new(|_| Ok(r#"{"contested":false,"reason":"confirmed"}"#.to_string()));
+        call_lens(
+            &lens_model,
+            Lens::RealImpact,
+            "src/lib.rs",
+            "claim",
+            "patch",
+        )
+        .await
+        .expect("lens verdict");
+        assert_eq!(
+            lens_model.requests()[0].reasoning_effort(),
+            Some(ReasoningEffort::Low)
+        );
+
+        let synthesis_model = ScriptedModel::new(|_| {
+            Ok(r#"{"summary":"s","strengths":[],"findings":[],"security":"none"}"#.to_string())
+        });
+        call_synthesis(&synthesis_model, "diff", &[])
+            .await
+            .expect("synthesis");
+        assert_eq!(synthesis_model.requests()[0].reasoning_effort(), None);
     }
 
     const ALL_LENSES: [Lens; 3] = [Lens::CodeConfirms, Lens::RealImpact, Lens::FalsePositive];

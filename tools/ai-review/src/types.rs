@@ -193,6 +193,7 @@ pub struct ReviewResponse {
     pub security: String,
 }
 
+#[derive(Debug)]
 pub enum Mode {
     Review,
     Describe,
@@ -220,9 +221,9 @@ impl Mode {
     pub fn mistral_model(&self) -> &'static str {
         match self {
             Self::Review | Self::Security | Self::Architecture | Self::Performance | Self::Team => {
-                "codestral-latest"
+                crate::mistral::CODE_REVIEW_MODEL
             }
-            Self::Describe | Self::Product => "mistral-small-latest",
+            Self::Describe | Self::Product => crate::mistral::PROSE_MODEL,
         }
     }
 

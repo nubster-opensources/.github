@@ -310,7 +310,19 @@ mod tests {
                 kind: "json_object",
             },
             temperature: 0.0,
+            reasoning_effort: None,
         }
+    }
+
+    #[test]
+    fn reasoning_calls_get_the_long_timeout() {
+        let long = Duration::from_secs(120);
+        let short = Duration::from_secs(30);
+        assert_eq!(request_timeout(CallPurpose::Agent(Agent::Security)), long);
+        assert_eq!(request_timeout(CallPurpose::Lens(Lens::RealImpact)), long);
+        assert_eq!(request_timeout(CallPurpose::Analysis), long);
+        assert_eq!(request_timeout(CallPurpose::Product), short);
+        assert_eq!(request_timeout(CallPurpose::Describe), short);
     }
 
     #[tokio::test]
