@@ -193,6 +193,7 @@ pub struct ReviewResponse {
     pub security: String,
 }
 
+#[derive(Debug)]
 pub enum Mode {
     Review,
     Describe,
@@ -204,6 +205,18 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// Every mode. A test forces a new variant to be listed here.
+    #[cfg(test)]
+    pub const ALL: [Mode; 7] = [
+        Mode::Review,
+        Mode::Describe,
+        Mode::Security,
+        Mode::Architecture,
+        Mode::Performance,
+        Mode::Product,
+        Mode::Team,
+    ];
+
     pub fn from_env() -> anyhow::Result<Self> {
         match std::env::var("AI_MODE").as_deref() {
             Ok("review") | Err(_) => Ok(Self::Review),
@@ -220,9 +233,9 @@ impl Mode {
     pub fn mistral_model(&self) -> &'static str {
         match self {
             Self::Review | Self::Security | Self::Architecture | Self::Performance | Self::Team => {
-                "codestral-latest"
+                crate::mistral::CODE_REVIEW_MODEL
             }
-            Self::Describe | Self::Product => "mistral-small-latest",
+            Self::Describe | Self::Product => crate::mistral::PROSE_MODEL,
         }
     }
 
@@ -441,6 +454,24 @@ where
 
 #[cfg(test)]
 mod tests {
+    fn listed_position(mode: &Mode) -> usize {
+        match mode {
+            Mode::Review => 0,
+            Mode::Describe => 1,
+            Mode::Security => 2,
+            Mode::Architecture => 3,
+            Mode::Performance => 4,
+            Mode::Product => 5,
+            Mode::Team => 6,
+        }
+    }
+
+    #[test]
+    fn every_mode_is_listed_in_all() {
+        let positions: Vec<usize> = Mode::ALL.iter().map(listed_position).collect();
+        assert_eq!(positions, (0..Mode::ALL.len()).collect::<Vec<_>>());
+    }
+
     use super::*;
 
     #[test]

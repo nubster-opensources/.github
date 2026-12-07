@@ -17,13 +17,12 @@ const RETRY_DELAY_MILLIS: u64 = 250;
 /// Maximum duration of one Mistral API request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Maximum duration of one synthesis request.
+/// Maximum duration of one long request.
 ///
-/// Synthesis reads every specialist report plus the whole batch diff and runs
-/// on the larger model, so it answers far slower than the other calls. Under
-/// the shared 30 second bound every synthesis timed out and the team review
-/// came back incomplete.
-const SYNTHESIS_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+/// A long request is one to a model that reasons before answering, or one with
+/// a large input such as the synthesis, which reads every specialist report
+/// plus the whole batch diff.
+const LONG_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Mistral chat-completion API adapter for the [`LanguageModel`] port.
 pub struct MistralHttp {
@@ -67,21 +66,23 @@ impl LanguageModel for MistralHttp {
             request,
             &self.usage,
             &self.endpoint,
-            request_timeout(request.purpose),
+            request_timeout(request),
         )
         .await
     }
 }
 
-/// Returns how long one request made for `purpose` may last.
-fn request_timeout(purpose: CallPurpose) -> Duration {
-    match purpose {
-        CallPurpose::Synthesis => SYNTHESIS_REQUEST_TIMEOUT,
-        CallPurpose::Analysis
-        | CallPurpose::Agent(_)
-        | CallPurpose::Lens(_)
-        | CallPurpose::Product
-        | CallPurpose::Describe => REQUEST_TIMEOUT,
+/// Returns how long one `request` may last.
+///
+/// The long bound applies to the synthesis, whose input is large, and to any
+/// request asking for reasoning effort, because a reasoning model does not fit
+/// in 30 seconds (this broke the synthesis on 2026-11-30). Deriving the second
+/// case from the effort keeps one source of truth.
+fn request_timeout(request: &ChatRequest) -> Duration {
+    if request.purpose == CallPurpose::Synthesis || request.reasoning_effort().is_some() {
+        LONG_REQUEST_TIMEOUT
+    } else {
+        REQUEST_TIMEOUT
     }
 }
 
@@ -211,7 +212,10 @@ async fn send_request_to(
                 }
                 anyhow::bail!("Mistral API error {status}: {body}");
             }
-            Err(error) if attempt < MAX_REQUEST_ATTEMPTS => {
+            Err(error)
+                if attempt < MAX_REQUEST_ATTEMPTS
+                    && (!error.is_timeout() || should_retry_timeout(timeout)) =>
+            {
                 eprintln!(
                     "warning: Mistral API request failed: {}; retrying request {attempt}/{MAX_REQUEST_ATTEMPTS}",
                     describe_error_chain(&error)
@@ -243,6 +247,15 @@ fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
+/// Tells whether a request that timed out after `timeout` may be sent again.
+///
+/// A call that already waited the long bound would likely wait it again, and
+/// each attempt of a reasoning call is billed. Not retrying it drops the worst
+/// case per call from about 6 minutes to 2.
+fn should_retry_timeout(timeout: Duration) -> bool {
+    timeout < LONG_REQUEST_TIMEOUT
+}
+
 async fn wait_before_retry(attempt: usize) {
     let delay = Duration::from_millis(RETRY_DELAY_MILLIS * attempt as u64);
     tokio::time::sleep(delay).await;
@@ -251,7 +264,7 @@ async fn wait_before_retry(attempt: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::language_model::ResponseFormat;
+    use crate::language_model::{ReasoningEffort, ResponseFormat};
     use crate::types::{Agent, Lens};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -310,6 +323,7 @@ mod tests {
                 kind: "json_object",
             },
             temperature: 0.0,
+            reasoning_effort: None,
         }
     }
 
@@ -498,22 +512,56 @@ mod tests {
         assert_eq!(description, "error sending request: operation timed out");
     }
 
+    fn request_for(purpose: CallPurpose, reasoning_effort: Option<ReasoningEffort>) -> ChatRequest {
+        ChatRequest {
+            purpose,
+            reasoning_effort,
+            ..test_request()
+        }
+    }
+
     #[test]
-    fn synthesis_waits_longer_than_the_other_calls() {
-        assert!(SYNTHESIS_REQUEST_TIMEOUT > REQUEST_TIMEOUT);
-        assert_eq!(
-            request_timeout(CallPurpose::Synthesis),
-            SYNTHESIS_REQUEST_TIMEOUT
-        );
+    fn long_calls_wait_longer_than_the_prose_calls() {
+        assert!(LONG_REQUEST_TIMEOUT > REQUEST_TIMEOUT);
         for purpose in [
             CallPurpose::Analysis,
             CallPurpose::Agent(Agent::Security),
             CallPurpose::Lens(Lens::RealImpact),
-            CallPurpose::Product,
-            CallPurpose::Describe,
         ] {
-            assert_eq!(request_timeout(purpose), REQUEST_TIMEOUT);
+            assert_eq!(
+                request_timeout(&request_for(purpose, Some(ReasoningEffort::Low))),
+                LONG_REQUEST_TIMEOUT,
+                "{purpose:?}"
+            );
         }
+        assert_eq!(
+            request_timeout(&request_for(CallPurpose::Synthesis, None)),
+            LONG_REQUEST_TIMEOUT
+        );
+        for purpose in [CallPurpose::Product, CallPurpose::Describe] {
+            assert_eq!(
+                request_timeout(&request_for(purpose, None)),
+                REQUEST_TIMEOUT,
+                "{purpose:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reasoning_request_gets_the_long_timeout_whatever_its_purpose() {
+        for purpose in [CallPurpose::Product, CallPurpose::Describe] {
+            assert_eq!(
+                request_timeout(&request_for(purpose, Some(ReasoningEffort::Low))),
+                LONG_REQUEST_TIMEOUT,
+                "{purpose:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_that_timed_out_on_the_long_bound_is_not_sent_again() {
+        assert!(!should_retry_timeout(LONG_REQUEST_TIMEOUT));
+        assert!(should_retry_timeout(REQUEST_TIMEOUT));
     }
 
     fn adapter_for(endpoint: String) -> MistralHttp {

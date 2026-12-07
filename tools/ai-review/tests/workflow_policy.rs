@@ -113,3 +113,39 @@ fn the_github_client_pulls_no_unmaintained_or_vulnerable_crate() {
         );
     }
 }
+
+#[test]
+fn every_job_that_runs_steps_is_bounded_by_a_timeout() {
+    let workflow = read_repository_file(".github/workflows/ai-review.yml");
+    let mut in_jobs = false;
+    let mut jobs: Vec<(String, bool, bool)> = Vec::new();
+    for line in workflow.lines() {
+        if !line.starts_with(' ') && !line.trim().is_empty() && !line.starts_with('#') {
+            in_jobs = line.trim_end() == "jobs:";
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        let is_job_header =
+            line.starts_with("  ") && !line.starts_with("   ") && line.trim_end().ends_with(':');
+        if is_job_header {
+            jobs.push((line.trim().trim_end_matches(':').to_string(), false, false));
+        } else if let Some(job) = jobs.last_mut() {
+            if line.starts_with("    runs-on:") {
+                job.1 = true;
+            }
+            if line.starts_with("    timeout-minutes:") {
+                job.2 = true;
+            }
+        }
+    }
+
+    assert!(!jobs.is_empty(), "no job found in the workflow");
+    for (name, has_runner, has_timeout) in jobs {
+        assert!(
+            !has_runner || has_timeout,
+            "job {name} runs steps but sets no timeout-minutes"
+        );
+    }
+}

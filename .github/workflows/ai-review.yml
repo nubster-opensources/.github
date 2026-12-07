@@ -21,6 +21,7 @@ jobs:
       (github.event.pull_request.head.repo.full_name == github.repository &&
       github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     concurrency:
       group: ai-review-${{ github.repository }}-${{ inputs.pr-number }}-${{ inputs.mode }}
       cancel-in-progress: true
@@ -73,6 +74,7 @@ jobs:
       (github.event.pull_request.head.repo.full_name != github.repository ||
       github.actor == 'dependabot[bot]')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:

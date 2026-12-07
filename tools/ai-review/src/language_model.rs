@@ -30,6 +30,15 @@ pub enum CallPurpose {
     Describe,
 }
 
+/// How much a reasoning model thinks before answering. Sent only to models
+/// that accept it; a model that does not reason gets no field at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    /// Least reasoning the model accepts.
+    Low,
+}
+
 /// One chat-completion request. Read it through its accessors.
 #[derive(Debug, Clone, Serialize)]
 pub struct ChatRequest {
@@ -39,6 +48,8 @@ pub struct ChatRequest {
     pub(crate) messages: Vec<Message>,
     pub(crate) response_format: ResponseFormat,
     pub(crate) temperature: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// One message of a chat request.
@@ -66,6 +77,12 @@ impl ChatRequest {
     #[must_use]
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Reasoning effort requested, if the model reasons.
+    #[must_use]
+    pub fn reasoning_effort(&self) -> Option<ReasoningEffort> {
+        self.reasoning_effort
     }
 
     /// Messages sent to the model, in order.
@@ -112,6 +129,7 @@ mod tests {
                 kind: "json_object",
             },
             temperature: 0.2,
+            reasoning_effort: None,
         };
         let wire = serde_json::to_value(&request).expect("serializable");
         let keys: Vec<&str> = wire
@@ -126,5 +144,33 @@ mod tests {
         }
         assert_eq!(request.purpose(), CallPurpose::Synthesis);
         assert_eq!(request.messages()[0].content(), "hello");
+    }
+
+    fn sample_request(reasoning_effort: Option<ReasoningEffort>) -> ChatRequest {
+        ChatRequest {
+            purpose: CallPurpose::Analysis,
+            model: "model".to_string(),
+            messages: Vec::new(),
+            response_format: ResponseFormat {
+                kind: "json_object",
+            },
+            temperature: 0.2,
+            reasoning_effort,
+        }
+    }
+
+    #[test]
+    fn reasoning_effort_is_serialized_lowercase_and_omitted_when_absent() {
+        let with_effort =
+            serde_json::to_string(&sample_request(Some(ReasoningEffort::Low))).expect("json");
+        assert!(
+            with_effort.contains("\"reasoning_effort\":\"low\""),
+            "{with_effort}"
+        );
+        let without_effort = serde_json::to_string(&sample_request(None)).expect("json");
+        assert!(
+            !without_effort.contains("reasoning_effort"),
+            "{without_effort}"
+        );
     }
 }
