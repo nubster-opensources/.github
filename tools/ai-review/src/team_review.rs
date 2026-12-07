@@ -206,8 +206,9 @@ const MAX_VERIFIED_FINDINGS: usize = 15;
 const MAX_CONCURRENT_CALLS: usize = 6;
 /// The three adversarial lenses applied to every verified finding.
 const LENSES: [Lens; 3] = [Lens::CodeConfirms, Lens::RealImpact, Lens::FalsePositive];
-/// Minimum number of lens votes required before a finding may be confirmed.
+/// Minimum number of lens confirmations (majority of the three lenses) required to confirm a finding.
 const MIN_CONFIRM_VOTES: usize = 2;
+const _: () = assert!(MIN_CONFIRM_VOTES <= LENSES.len());
 
 fn raw_finding_count(batch_runs: &[BatchRun]) -> usize {
     batch_runs
@@ -562,7 +563,7 @@ async fn verify_findings<M: LanguageModel>(
     let cacheable = prefilled
         .iter()
         .enumerate()
-        .map(|(idx, pre)| pre.is_some() || votes[idx].len() >= MIN_CONFIRM_VOTES)
+        .map(|(idx, pre)| pre.is_some() || is_vote_settled(&votes[idx]))
         .collect();
     let verdicts = prefilled
         .into_iter()
@@ -575,14 +576,34 @@ async fn verify_findings<M: LanguageModel>(
     }
 }
 
-/// Aggregates the lens votes for one finding with a strict quorum: a finding
-/// is confirmed only when at least `MIN_CONFIRM_VOTES` lenses responded and none
-/// of them contested it; any contestation or too few votes leaves it contested.
+/// Tells whether a missing lens can no longer change the outcome. Only a
+/// settled vote is safe to cache.
+fn is_vote_settled(votes: &[LensVerdict]) -> bool {
+    is_vote_settled_among(votes, LENSES.len())
+}
+
+/// Tells whether the lenses that have not answered can still change the
+/// outcome when `lens_count` lenses are expected. A finding is confirmed with
+/// `MIN_CONFIRM_VOTES` confirmations whatever the dissent, so the vote is
+/// settled once that many lenses confirm, or once so many contest that the
+/// missing ones can no longer reach `MIN_CONFIRM_VOTES` confirmations.
+fn is_vote_settled_among(votes: &[LensVerdict], lens_count: usize) -> bool {
+    let contested_count = votes.iter().filter(|v| v.contested).count();
+    let confirmed_count = votes.len() - contested_count;
+    confirmed_count >= MIN_CONFIRM_VOTES
+        || contested_count > lens_count.saturating_sub(MIN_CONFIRM_VOTES)
+}
+
+/// Aggregates the lens votes for one finding by majority of confirmations: a
+/// finding is confirmed when at least `MIN_CONFIRM_VOTES` lenses confirm it,
+/// whatever the dissent. Otherwise it stays contested, which fails closed when
+/// too few lenses responded or when they are split.
 #[must_use]
 pub fn aggregate_lens_votes(votes: &[LensVerdict]) -> FindingVerdict {
     let total = votes.len();
     let contested_count = votes.iter().filter(|v| v.contested).count();
-    let contested = total < MIN_CONFIRM_VOTES || contested_count > 0;
+    let confirmed_count = total - contested_count;
+    let contested = confirmed_count < MIN_CONFIRM_VOTES;
     let (reasons, reasons_fr) = if total < MIN_CONFIRM_VOTES {
         (
             vec![format!(
@@ -592,7 +613,7 @@ pub fn aggregate_lens_votes(votes: &[LensVerdict]) -> FindingVerdict {
                 "verification insuffisante ({total} lentille(s) sur {MIN_CONFIRM_VOTES} requises)"
             )],
         )
-    } else if contested_count > 0 {
+    } else if contested {
         let reasons = votes
             .iter()
             .filter(|v| v.contested)
@@ -660,6 +681,7 @@ mod tests {
 
     use super::*;
     use crate::language_model::{CallPurpose, ChatRequest};
+    use crate::numbered_patch::number_patch;
     use crate::team_cache;
     use crate::team_cache::ReviewCache;
     use crate::test_support::ScriptedModel;
@@ -715,13 +737,14 @@ mod tests {
         let finding = located("src/lib.rs", 2);
         populate_head_files(&head_files, std::slice::from_ref(&finding), &mut context).await;
         assert!(context.head_files.is_empty());
-        assert_eq!(context.lens_context(&finding), PATCH);
+        assert_eq!(context.lens_context(&finding), number_patch(PATCH));
     }
 
     const AGENT_REPORT: &str = r#"{"summary":"looked","strengths":[],"findings":[{"file":"src/lib.rs","line":2,"severity":"critical","message":"init can panic"}],"security":"none"}"#;
     const FINDING_ON_ADDED_LINE: &str = r#"{"file":"src/lib.rs","line":2,"severity":"critical","category":"bug","message":"init can panic"}"#;
     const FINDING_ON_CONTEXT_LINE: &str = r#"{"file":"src/lib.rs","line":1,"severity":"critical","category":"bug","message":"main is wrong"}"#;
     const CONFIRMING_LENS: &str = r#"{"contested":false,"reason":"confirmed"}"#;
+    const CONTESTING_LENS: &str = r#"{"contested":true,"reason":"not a defect"}"#;
 
     fn synthesis_with(findings: &[&str]) -> String {
         format!(
@@ -934,6 +957,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_split_vote_with_a_failed_lens_contests_the_finding_and_blocks_the_cache() {
+        let model = scripted(
+            synthesis_with(&[FINDING_ON_ADDED_LINE]),
+            |lens| match lens {
+                Lens::CodeConfirms => Ok(CONFIRMING_LENS.to_string()),
+                Lens::RealImpact => Ok(CONTESTING_LENS.to_string()),
+                Lens::FalsePositive => anyhow::bail!("lens down"),
+            },
+        );
+        let context = review_context(vec![source_file("src/lib.rs", PATCH)]);
+
+        let review = reviewed(run_team_review(&model, &no_head_files(), input(context)).await);
+
+        assert!(review.scored[0].1.contested);
+        assert_eq!(review.cacheable, vec![false]);
+    }
+
+    #[tokio::test]
     async fn two_failing_agents_leave_the_review_incomplete() {
         let synthesis = synthesis_with(&[]);
         let model = Arc::new(ScriptedModel::new(
@@ -1040,18 +1081,77 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_confirms_only_on_unanimous_present_min_two() {
-        // two or three present, none contested -> confirmed (not contested)
+    fn aggregate_confirms_on_two_confirmations_whatever_the_dissent() {
         assert!(!aggregate_lens_votes(&[lens_vote(false), lens_vote(false)]).contested);
         assert!(
             !aggregate_lens_votes(&[lens_vote(false), lens_vote(false), lens_vote(false)])
                 .contested
         );
-        // any single contestation -> contested
         assert!(
-            aggregate_lens_votes(&[lens_vote(true), lens_vote(false), lens_vote(false)]).contested
+            !aggregate_lens_votes(&[lens_vote(true), lens_vote(false), lens_vote(false)]).contested
         );
+        assert!(
+            aggregate_lens_votes(&[lens_vote(true), lens_vote(true), lens_vote(false)]).contested
+        );
+        assert!(
+            aggregate_lens_votes(&[lens_vote(true), lens_vote(true), lens_vote(true)]).contested
+        );
+        // fail closed on a 1-1 split
         assert!(aggregate_lens_votes(&[lens_vote(true), lens_vote(false)]).contested);
+    }
+
+    #[test]
+    fn aggregate_keeps_reasons_empty_on_a_confirmation_with_dissent() {
+        let result = aggregate_lens_votes(&[lens_vote(true), lens_vote(false), lens_vote(false)]);
+        assert!(!result.contested);
+        assert!(result.reasons.is_empty());
+        assert!(result.reasons_fr.is_empty());
+    }
+
+    #[test]
+    fn vote_is_settled_on_two_confirmations_or_two_contestations() {
+        assert!(is_vote_settled(&[lens_vote(false), lens_vote(false)]));
+        assert!(is_vote_settled(&[lens_vote(true), lens_vote(true)]));
+        assert!(is_vote_settled(&[
+            lens_vote(true),
+            lens_vote(false),
+            lens_vote(false)
+        ]));
+    }
+
+    #[test]
+    fn vote_is_settled_when_every_lens_responded() {
+        assert!(is_vote_settled(&[
+            lens_vote(true),
+            lens_vote(false),
+            lens_vote(true)
+        ]));
+    }
+
+    #[test]
+    fn vote_is_not_settled_while_a_missing_lens_could_flip_it() {
+        assert!(!is_vote_settled(&[]));
+        assert!(!is_vote_settled(&[lens_vote(false)]));
+        assert!(!is_vote_settled(&[lens_vote(true)]));
+        assert!(!is_vote_settled(&[lens_vote(true), lens_vote(false)]));
+    }
+
+    #[test]
+    fn four_lenses_two_contestations_leave_two_confirmations_possible() {
+        let votes = [lens_vote(true), lens_vote(true)];
+        assert!(!is_vote_settled_among(&votes, 4));
+    }
+
+    #[test]
+    fn four_lenses_three_contestations_settle_the_vote() {
+        let votes = [lens_vote(true), lens_vote(true), lens_vote(true)];
+        assert!(is_vote_settled_among(&votes, 4));
+    }
+
+    #[test]
+    fn four_lenses_two_confirmations_settle_the_vote() {
+        let votes = [lens_vote(false), lens_vote(false)];
+        assert!(is_vote_settled_among(&votes, 4));
     }
 
     #[test]

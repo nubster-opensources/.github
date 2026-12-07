@@ -10,6 +10,7 @@ mod head_file_source;
 mod language_model;
 mod mistral;
 mod mistral_http;
+mod numbered_patch;
 mod review;
 mod team;
 mod team_cache;

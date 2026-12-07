@@ -1,15 +1,15 @@
-# Measured on 2026-12-05 by two bench passes on this corpus (3 runs each),
-# identical medians: no expected bug found, 2 false alerts. Zero found is the
-# true score of the current review: the agents find the injected timing and
-# off-by-one bugs but cite a wrong line number, and the added-line prefilter
-# drops them before the vote. The fix lot must raise `found`; it reports
-# "Improved" unless its false alerts rise too. While `found` is below its
-# tolerance, only a rise of false alerts can report a regression.
+# Measured on 2026-12-07 on this corpus (3 runs), after the numbered patch
+# (#78) and the lens calibration with a two-of-three vote (#83): 2 of 7
+# expected bugs found (the injected timing and off-by-one bugs, in every run)
+# and 4 false alerts. The previous reference was 0 found and 2 false alerts:
+# the rise of false alerts is the accepted cost of the majority vote, which
+# no longer lets a single lens drop a true positive. With `found` at its
+# tolerance, a drop to 0 now reports a regression.
 window = 3
 cases = 6
 expected_bugs = 7
-found = 0
-false_alerts = 2
+found = 2
+false_alerts = 4
 found_drop_tolerance = 2
 false_alert_rise_tolerance = 3
 calibrated = true

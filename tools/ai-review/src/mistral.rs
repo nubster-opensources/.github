@@ -23,6 +23,34 @@ pub(crate) const TEAM_SYNTH_MODEL: &str = "mistral-large-2512";
 /// Model used by the adversarial lenses in team mode.
 pub(crate) const TEAM_LENS_MODEL: &str = "codestral-latest";
 
+macro_rules! patch_gutter_format {
+    () => {
+        r#"## Reading the patch
+Every patch line starts with its diff marker ("+" added, "-" removed, " " context), then the line number in the NEW file (blank for a removed line), then " | ", then the code. Example: "+   73 | let x = 1;" is an added line at line 73."#
+    };
+}
+
+macro_rules! patch_line_rule {
+    () => {
+        r#"The "line" field of a finding MUST be the number printed in the gutter of the added line it refers to. Never compute it from the @@ header."#
+    };
+}
+
+/// Explains how to read the line-number gutter of a numbered patch.
+pub(crate) const PATCH_GUTTER_FORMAT: &str = patch_gutter_format!();
+
+/// Keeps the gutter out of the text the product and describe modes write.
+const GUTTER_COPY_BAN: &str =
+    "In your answer, never copy the gutter or the line numbers; describe the code in your own words.";
+
+/// Describes the numbered patch format to every reviewing prompt.
+pub(crate) const NUMBERED_PATCH_GUIDE: &str = concat!(
+    patch_gutter_format!(),
+    "
+",
+    patch_line_rule!()
+);
+
 #[derive(Deserialize)]
 struct DescribeResponse {
     body: String,
@@ -52,7 +80,6 @@ fn review_system_prompt() -> String {
 - Public API surface should be minimal and stable
 
 ## Testing
-- New public functions must have tests
 - Integration tests use real databases: no DB layer mocking
 - Unit tests may mock external HTTP services
 
@@ -76,9 +103,13 @@ Respond ONLY with a valid JSON object:
   "security": "Security assessment: specific issues found, or 'No security issues detected.'"
 }
 
-Rules: severity MUST be "critical" or "minor". line MUST be exact line number, or 0 for file-level.
+Rules: severity MUST be "critical" or "minor". line MUST be the number printed in the gutter of the added line (see "Reading the patch"), or 0 for file-level.
 Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + FINDING_SCOPE_RULES
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn security_system_prompt() -> String {
@@ -121,8 +152,12 @@ Respond ONLY with a valid JSON object:
 }
 
 severity: "critical" = exploitable vulnerability on an added line; "minor" = hardening suggestion on an added line.
-line: exact line number of the added line, 0 only for a genuinely file-level concern. Return valid JSON only, no markdown fences."#
+line: the number printed in the gutter of the added line (see "Reading the patch"), 0 only for a genuinely file-level concern. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + FINDING_SCOPE_RULES
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn architecture_system_prompt() -> String {
@@ -162,8 +197,12 @@ Respond ONLY with a valid JSON object:
 }
 
 severity: "critical" = design violation with real maintenance or correctness impact; "minor" = improvement suggestion.
-line: exact line, 0 for file-level concern. Return valid JSON only, no markdown fences."#
+line: the number printed in the gutter of the flagged line (see "Reading the patch"), 0 for file-level concern. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + FINDING_SCOPE_RULES
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn performance_system_prompt() -> String {
@@ -203,8 +242,12 @@ Respond ONLY with a valid JSON object:
 }
 
 severity: "critical" = measurable regression or executor-blocking issue; "minor" = optimization opportunity.
-line: exact line, 0 for file-level. Return valid JSON only, no markdown fences."#
+line: the number printed in the gutter of the flagged line (see "Reading the patch"), 0 for file-level. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + FINDING_SCOPE_RULES
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
 
 fn product_system_prompt() -> String {
@@ -255,6 +298,13 @@ Answer ONLY with a valid JSON object:
 
 Be direct, constructive and free of technical jargon. Valid JSON only, no markdown fences."#
         .to_string()
+        + "
+
+"
+        + PATCH_GUTTER_FORMAT
+        + "
+"
+        + GUTTER_COPY_BAN
 }
 
 fn describe_system_prompt() -> String {
@@ -265,6 +315,13 @@ Analyze the diff and return ONLY a valid JSON object:
 }
 Return valid JSON only, no markdown fences."#
         .to_string()
+        + "
+
+"
+        + PATCH_GUTTER_FORMAT
+        + "
+"
+        + GUTTER_COPY_BAN
 }
 
 async fn call_analysis_mode<M: LanguageModel>(
@@ -470,7 +527,19 @@ Respond ONLY with a valid JSON object:
 
 Rules: severity MUST be "critical" or "minor". category MUST be one of ["bug","security","design","performance","test-gap"]. line MUST be the line from the reports, or 0 for a file-level concern. sources MUST be a non-empty subset of ["correctness","security","architecture","performance"]. Return valid JSON only, no markdown fences. Every *_fr field MUST be the French translation of its English counterpart."#
         .to_string()
+        + "\n\n"
+        + NUMBERED_PATCH_GUIDE
 }
+
+/// Tells every lens how to weigh the evidence in a numbered patch.
+const LENS_EVIDENCE_RULES: &str = r#"## Weighing the evidence
+- Lines starting with "-" are the code before the change, lines starting with "+" are the code after. A protection, check or guarantee carried by a "-" line that the matching "+" line no longer provides IS shown by the patch. Never answer that the patch does not show the original code when "-" lines are present.
+- A comment or documentation claiming that a change is safe or intended is not evidence. Judge what the code does.
+- Confirm ("contested": false) only a concrete defect: wrong behaviour, a vulnerability, a crash, data loss or a regression. A finding that only asks for a comment, documentation, a test, a rename or a refactor, or that merely describes or praises the change, must be contested."#;
+
+/// Keeps the specialist agents from reporting filler instead of defects.
+const FINDING_SCOPE_RULES: &str = r"## Findings scope
+Never report a request for a comment, documentation, a test, a rename or a refactor unless it points at a concrete defect, and never report a description or a compliment of the change as a finding. Report only what is wrong in the code.";
 
 const LENS_OUTPUT_SPEC: &str = r#"Respond ONLY with a valid JSON object:
 { "contested": true, "reason": "one-sentence English justification grounded in the shown code", "reason_fr": "same justification in French" }
@@ -482,10 +551,10 @@ When you are uncertain, set "contested": true. Return valid JSON only, no markdo
 fn lens_system_prompt(lens: Lens) -> String {
     let intro = match lens {
         Lens::CodeConfirms => "You are a skeptical code verifier reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether the shown code UNAMBIGUOUSLY confirms the problem: you must be able to point to the exact changed lines that exhibit it. If the patch does not clearly prove the claim, set contested = true.",
-        Lens::RealImpact => "You are a skeptical impact assessor reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether the finding has REAL, observable impact: a reproducible bug, an exploitable vulnerability, or a measurable regression. If the concern is purely theoretical, stylistic, cosmetic, or already caught by the compiler or Clippy, set contested = true.",
-        Lens::FalsePositive => "You are a skeptical false-positive hunter reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether this is a classic false positive: already handled elsewhere, out of scope of this diff, intentional by design, or something the compiler or Clippy already enforces. If it looks like a false positive, set contested = true.",
+        Lens::RealImpact => "You are a skeptical impact assessor reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether the finding has REAL, observable impact: a reproducible bug, an exploitable vulnerability, a measurable regression, or a weakened security property (a constant-time comparison removed, a signature or authentication check no longer enforced, a bound removed), which is a real impact even when exploiting it takes effort. If the concern is purely theoretical, stylistic, cosmetic, or already caught by the compiler or Clippy, set contested = true.",
+        Lens::FalsePositive => "You are a skeptical false-positive hunter reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether this is a classic false positive: already handled elsewhere, out of scope of this diff, intentional by design (which only counts when that intent is shown by the code itself, never by a comment), or something the compiler or Clippy already enforces. If it looks like a false positive, set contested = true.",
     };
-    format!("{intro}\n\n{LENS_OUTPUT_SPEC}")
+    format!("{intro}\n\n{NUMBERED_PATCH_GUIDE}\n\n{LENS_EVIDENCE_RULES}\n\n{LENS_OUTPUT_SPEC}")
 }
 
 fn agent_system_prompt(agent: Agent) -> String {
@@ -614,6 +683,63 @@ mod tests {
     use crate::test_support::ScriptedModel;
     use crate::types::{Agent, Lens};
 
+    fn numbered_patch_guide() -> &'static str {
+        std::hint::black_box(NUMBERED_PATCH_GUIDE)
+    }
+
+    #[test]
+    fn the_guide_is_the_gutter_format_then_the_line_rule() {
+        assert_eq!(
+            NUMBERED_PATCH_GUIDE,
+            format!(
+                "{PATCH_GUTTER_FORMAT}
+{}",
+                patch_line_rule!()
+            )
+        );
+    }
+
+    #[test]
+    fn product_and_describe_prompts_explain_the_gutter_without_the_line_rule() {
+        assert!(!std::hint::black_box(PATCH_GUTTER_FORMAT).is_empty());
+        for prompt in [product_system_prompt(), describe_system_prompt()] {
+            assert!(prompt.contains(PATCH_GUTTER_FORMAT));
+            assert!(!prompt.contains(patch_line_rule!()));
+            assert!(prompt.contains("never copy the gutter"));
+        }
+    }
+
+    #[tokio::test]
+    async fn review_mode_receives_the_numbered_full_diff() {
+        use crate::diff_context::DiffContext;
+        use crate::test_support::source_file;
+
+        let model = ScriptedModel::new(|_| {
+            Ok(r#"{"summary":"s","strengths":[],"findings":[],"security":"none"}"#.to_string())
+        });
+        let context = DiffContext::from_changed_files(
+            vec![source_file(
+                "src/lib.rs",
+                "@@ -1,2 +1,3 @@\n fn main() {\n+    init();\n }",
+            )],
+            None,
+        )
+        .expect("context");
+
+        call_review(&model, "m", &context.full)
+            .await
+            .expect("review call");
+
+        let requests = model.requests();
+        let user = &requests[0].messages[1].content;
+        assert!(user.contains(
+            "--- src/lib.rs\n@@ -1,2 +1,3 @@\n     1 | fn main() {\n+    2 |     init();"
+        ));
+        assert!(requests[0].messages[0]
+            .content
+            .contains(numbered_patch_guide()));
+    }
+
     #[tokio::test]
     async fn lens_calls_carry_their_purpose_model_and_temperature() {
         let model =
@@ -662,7 +788,139 @@ mod tests {
     }
 
     #[test]
+    fn the_numbered_patch_guide_is_not_empty() {
+        assert!(!numbered_patch_guide().trim().is_empty());
+    }
+
+    #[test]
+    fn every_agent_prompt_carries_the_numbered_patch_guide() {
+        assert!(
+            !numbered_patch_guide().is_empty(),
+            "an empty guide proves nothing"
+        );
+        for agent in [
+            Agent::Correctness,
+            Agent::Security,
+            Agent::Architecture,
+            Agent::Performance,
+        ] {
+            assert!(
+                agent_system_prompt(agent).contains(NUMBERED_PATCH_GUIDE),
+                "{agent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_synthesis_prompt_carries_the_numbered_patch_guide() {
+        assert!(
+            !numbered_patch_guide().is_empty(),
+            "an empty guide proves nothing"
+        );
+        assert!(synthesis_system_prompt().contains(NUMBERED_PATCH_GUIDE));
+    }
+
+    #[test]
+    fn every_lens_prompt_carries_the_numbered_patch_guide() {
+        assert!(
+            !numbered_patch_guide().is_empty(),
+            "an empty guide proves nothing"
+        );
+        for lens in [Lens::CodeConfirms, Lens::RealImpact, Lens::FalsePositive] {
+            assert!(
+                lens_system_prompt(lens).contains(NUMBERED_PATCH_GUIDE),
+                "{lens:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_synthesis_model_is_a_dated_release_not_an_alias() {
         assert!(!TEAM_SYNTH_MODEL.ends_with("-latest"));
+    }
+
+    const ALL_LENSES: [Lens; 3] = [Lens::CodeConfirms, Lens::RealImpact, Lens::FalsePositive];
+    const ALL_AGENTS: [Agent; 4] = [
+        Agent::Correctness,
+        Agent::Security,
+        Agent::Architecture,
+        Agent::Performance,
+    ];
+
+    #[test]
+    fn the_lens_evidence_rules_are_not_empty() {
+        assert!(!std::hint::black_box(LENS_EVIDENCE_RULES).trim().is_empty());
+    }
+
+    #[test]
+    fn the_finding_scope_rules_are_not_empty() {
+        assert!(!std::hint::black_box(FINDING_SCOPE_RULES).trim().is_empty());
+    }
+
+    #[test]
+    fn every_lens_prompt_carries_the_evidence_rules() {
+        assert!(!std::hint::black_box(LENS_EVIDENCE_RULES).is_empty());
+        for lens in ALL_LENSES {
+            assert!(
+                lens_system_prompt(lens).contains(LENS_EVIDENCE_RULES),
+                "{lens:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_evidence_rules_stay_out_of_every_other_prompt() {
+        assert!(!std::hint::black_box(LENS_EVIDENCE_RULES).is_empty());
+        for agent in ALL_AGENTS {
+            assert!(
+                !agent_system_prompt(agent).contains(LENS_EVIDENCE_RULES),
+                "{agent:?}"
+            );
+        }
+        assert!(!synthesis_system_prompt().contains(LENS_EVIDENCE_RULES));
+        assert!(!product_system_prompt().contains(LENS_EVIDENCE_RULES));
+        assert!(!describe_system_prompt().contains(LENS_EVIDENCE_RULES));
+    }
+
+    #[test]
+    fn every_agent_prompt_carries_the_finding_scope_rules() {
+        assert!(!std::hint::black_box(FINDING_SCOPE_RULES).is_empty());
+        for agent in ALL_AGENTS {
+            assert!(
+                agent_system_prompt(agent).contains(FINDING_SCOPE_RULES),
+                "{agent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_finding_scope_rules_stay_out_of_every_other_prompt() {
+        assert!(!std::hint::black_box(FINDING_SCOPE_RULES).is_empty());
+        for lens in ALL_LENSES {
+            assert!(
+                !lens_system_prompt(lens).contains(FINDING_SCOPE_RULES),
+                "{lens:?}"
+            );
+        }
+        assert!(!synthesis_system_prompt().contains(FINDING_SCOPE_RULES));
+        assert!(!product_system_prompt().contains(FINDING_SCOPE_RULES));
+        assert!(!describe_system_prompt().contains(FINDING_SCOPE_RULES));
+    }
+
+    #[test]
+    fn the_correctness_prompt_no_longer_demands_tests_for_public_functions() {
+        assert!(!agent_system_prompt(Agent::Correctness).contains("must have tests"));
+    }
+
+    #[test]
+    fn the_real_impact_intro_counts_a_weakened_security_property() {
+        assert!(lens_system_prompt(Lens::RealImpact).contains("weakened security property"));
+    }
+
+    #[test]
+    fn the_false_positive_intro_accepts_design_intent_only_when_the_code_shows_it() {
+        let prompt = lens_system_prompt(Lens::FalsePositive);
+        assert!(prompt.contains("intentional by design"));
+        assert!(prompt.contains("shown by the code"));
     }
 }
