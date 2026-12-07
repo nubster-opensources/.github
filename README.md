@@ -96,7 +96,7 @@ Any other mode (`review`, `security`, `architecture`, `performance`,
 
 ### Dependency resolution and MSRV
 
-The review tool currently supports Rust 1.89, as declared by its package and
+The review tool currently supports Rust 1.94, as declared by its package and
 verified by CI. Cargo is configured to prefer dependency versions compatible
 with that declaration during updates.
 
