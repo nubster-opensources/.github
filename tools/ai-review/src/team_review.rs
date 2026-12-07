@@ -575,6 +575,13 @@ async fn verify_findings<M: LanguageModel>(
     }
 }
 
+/// Placeholder until the vote rule is implemented.
+#[allow(dead_code)]
+fn is_vote_settled(votes: &[LensVerdict]) -> bool {
+    let _ = votes;
+    false
+}
+
 /// Aggregates the lens votes for one finding with a strict quorum: a finding
 /// is confirmed only when at least `MIN_CONFIRM_VOTES` lenses responded and none
 /// of them contested it; any contestation or too few votes leaves it contested.
@@ -1041,18 +1048,59 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_confirms_only_on_unanimous_present_min_two() {
-        // two or three present, none contested -> confirmed (not contested)
+    fn aggregate_confirms_on_two_confirmations_whatever_the_dissent() {
         assert!(!aggregate_lens_votes(&[lens_vote(false), lens_vote(false)]).contested);
         assert!(
             !aggregate_lens_votes(&[lens_vote(false), lens_vote(false), lens_vote(false)])
                 .contested
         );
-        // any single contestation -> contested
         assert!(
-            aggregate_lens_votes(&[lens_vote(true), lens_vote(false), lens_vote(false)]).contested
+            !aggregate_lens_votes(&[lens_vote(true), lens_vote(false), lens_vote(false)]).contested
         );
+        assert!(
+            aggregate_lens_votes(&[lens_vote(true), lens_vote(true), lens_vote(false)]).contested
+        );
+        assert!(
+            aggregate_lens_votes(&[lens_vote(true), lens_vote(true), lens_vote(true)]).contested
+        );
+        // fail closed on a 1-1 split
         assert!(aggregate_lens_votes(&[lens_vote(true), lens_vote(false)]).contested);
+    }
+
+    #[test]
+    fn aggregate_keeps_reasons_empty_on_a_confirmation_with_dissent() {
+        let result = aggregate_lens_votes(&[lens_vote(true), lens_vote(false), lens_vote(false)]);
+        assert!(!result.contested);
+        assert!(result.reasons.is_empty());
+        assert!(result.reasons_fr.is_empty());
+    }
+
+    #[test]
+    fn vote_is_settled_on_two_confirmations_or_two_contestations() {
+        assert!(is_vote_settled(&[lens_vote(false), lens_vote(false)]));
+        assert!(is_vote_settled(&[lens_vote(true), lens_vote(true)]));
+        assert!(is_vote_settled(&[
+            lens_vote(true),
+            lens_vote(false),
+            lens_vote(false)
+        ]));
+    }
+
+    #[test]
+    fn vote_is_settled_when_every_lens_responded() {
+        assert!(is_vote_settled(&[
+            lens_vote(true),
+            lens_vote(false),
+            lens_vote(true)
+        ]));
+    }
+
+    #[test]
+    fn vote_is_not_settled_while_a_missing_lens_could_flip_it() {
+        assert!(!is_vote_settled(&[]));
+        assert!(!is_vote_settled(&[lens_vote(false)]));
+        assert!(!is_vote_settled(&[lens_vote(true)]));
+        assert!(!is_vote_settled(&[lens_vote(true), lens_vote(false)]));
     }
 
     #[test]
