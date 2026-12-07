@@ -80,7 +80,6 @@ fn review_system_prompt() -> String {
 - Public API surface should be minimal and stable
 
 ## Testing
-- New public functions must have tests
 - Integration tests use real databases: no DB layer mocking
 - Unit tests may mock external HTTP services
 
@@ -107,6 +106,8 @@ Respond ONLY with a valid JSON object:
 Rules: severity MUST be "critical" or "minor". line MUST be the number printed in the gutter of the added line (see "Reading the patch"), or 0 for file-level.
 Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + FINDING_SCOPE_RULES
         + "\n\n"
         + NUMBERED_PATCH_GUIDE
 }
@@ -154,6 +155,8 @@ severity: "critical" = exploitable vulnerability on an added line; "minor" = har
 line: the number printed in the gutter of the added line (see "Reading the patch"), 0 only for a genuinely file-level concern. Return valid JSON only, no markdown fences."#
         .to_string()
         + "\n\n"
+        + FINDING_SCOPE_RULES
+        + "\n\n"
         + NUMBERED_PATCH_GUIDE
 }
 
@@ -197,6 +200,8 @@ severity: "critical" = design violation with real maintenance or correctness imp
 line: the number printed in the gutter of the flagged line (see "Reading the patch"), 0 for file-level concern. Return valid JSON only, no markdown fences."#
         .to_string()
         + "\n\n"
+        + FINDING_SCOPE_RULES
+        + "\n\n"
         + NUMBERED_PATCH_GUIDE
 }
 
@@ -239,6 +244,8 @@ Respond ONLY with a valid JSON object:
 severity: "critical" = measurable regression or executor-blocking issue; "minor" = optimization opportunity.
 line: the number printed in the gutter of the flagged line (see "Reading the patch"), 0 for file-level. Return valid JSON only, no markdown fences."#
         .to_string()
+        + "\n\n"
+        + FINDING_SCOPE_RULES
         + "\n\n"
         + NUMBERED_PATCH_GUIDE
 }
@@ -524,13 +531,15 @@ Rules: severity MUST be "critical" or "minor". category MUST be one of ["bug","s
         + NUMBERED_PATCH_GUIDE
 }
 
-// Skeleton: the text lands with the green commit, this allow goes with it.
-#[allow(dead_code)]
-const LENS_EVIDENCE_RULES: &str = "";
+/// Tells every lens how to weigh the evidence in a numbered patch.
+const LENS_EVIDENCE_RULES: &str = r#"## Weighing the evidence
+- Lines starting with "-" are the code before the change, lines starting with "+" are the code after. A protection, check or guarantee carried by a "-" line that the matching "+" line no longer provides IS shown by the patch. Never answer that the patch does not show the original code when "-" lines are present.
+- A comment or documentation claiming that a change is safe or intended is not evidence. Judge what the code does.
+- Confirm ("contested": false) only a concrete defect: wrong behaviour, a vulnerability, a crash, data loss or a regression. A finding that only asks for a comment, documentation, a test, a rename or a refactor, or that merely describes or praises the change, must be contested."#;
 
-// Skeleton: the text lands with the green commit, this allow goes with it.
-#[allow(dead_code)]
-const FINDING_SCOPE_RULES: &str = "";
+/// Keeps the specialist agents from reporting filler instead of defects.
+const FINDING_SCOPE_RULES: &str = r"## Findings scope
+Never report a request for a comment, documentation, a test, a rename or a refactor unless it points at a concrete defect, and never report a description or a compliment of the change as a finding. Report only what is wrong in the code.";
 
 const LENS_OUTPUT_SPEC: &str = r#"Respond ONLY with a valid JSON object:
 { "contested": true, "reason": "one-sentence English justification grounded in the shown code", "reason_fr": "same justification in French" }
@@ -542,10 +551,10 @@ When you are uncertain, set "contested": true. Return valid JSON only, no markdo
 fn lens_system_prompt(lens: Lens) -> String {
     let intro = match lens {
         Lens::CodeConfirms => "You are a skeptical code verifier reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether the shown code UNAMBIGUOUSLY confirms the problem: you must be able to point to the exact changed lines that exhibit it. If the patch does not clearly prove the claim, set contested = true.",
-        Lens::RealImpact => "You are a skeptical impact assessor reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether the finding has REAL, observable impact: a reproducible bug, an exploitable vulnerability, or a measurable regression. If the concern is purely theoretical, stylistic, cosmetic, or already caught by the compiler or Clippy, set contested = true.",
-        Lens::FalsePositive => "You are a skeptical false-positive hunter reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether this is a classic false positive: already handled elsewhere, out of scope of this diff, intentional by design, or something the compiler or Clippy already enforces. If it looks like a false positive, set contested = true.",
+        Lens::RealImpact => "You are a skeptical impact assessor reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether the finding has REAL, observable impact: a reproducible bug, an exploitable vulnerability, a measurable regression, or a weakened security property (a constant-time comparison removed, a signature or authentication check no longer enforced, a bound removed), which is a real impact even when exploiting it takes effort. If the concern is purely theoretical, stylistic, cosmetic, or already caught by the compiler or Clippy, set contested = true.",
+        Lens::FalsePositive => "You are a skeptical false-positive hunter reviewing a pull request for Nubster. You are given a single review finding and the patch of the file it refers to. Decide whether this is a classic false positive: already handled elsewhere, out of scope of this diff, intentional by design (which only counts when that intent is shown by the code itself, never by a comment), or something the compiler or Clippy already enforces. If it looks like a false positive, set contested = true.",
     };
-    format!("{intro}\n\n{NUMBERED_PATCH_GUIDE}\n\n{LENS_OUTPUT_SPEC}")
+    format!("{intro}\n\n{NUMBERED_PATCH_GUIDE}\n\n{LENS_EVIDENCE_RULES}\n\n{LENS_OUTPUT_SPEC}")
 }
 
 fn agent_system_prompt(agent: Agent) -> String {
