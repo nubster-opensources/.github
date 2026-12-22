@@ -1,3 +1,0 @@
-[workspace]
-members = ["tools/ai-review", "tools/review-bench"]
-resolver = "2"

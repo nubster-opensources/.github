@@ -47,7 +47,6 @@ they must not delete, rename, or bypass `rust-toolchain.toml`.
 | `lightshuttle` | 1.94 | 2026 fleet baseline |
 | `hexeract` | 1.94 | 2026 fleet baseline |
 | `nubster-cli` | 1.94 | 2026 fleet baseline |
-| `.github` review tool | 1.94 | 2026 fleet baseline |
 | `flaps` | 1.94 | 2026 fleet baseline |
 | `aerogram` | 1.94 | 2026 fleet baseline |
 | `eidosdb` | 1.94 | Baseline; also enables redb 4.x |
@@ -57,9 +56,6 @@ they must not delete, rename, or bypass `rust-toolchain.toml`.
 
 ## Blocked dependency decisions
 
-- `.github`: Octocrab is removed. It forced an unused JWT backend (an unpatched
-  RSA advisory or an extra native toolchain) and the unmaintained `chrono`; the
-  review tool calls the GitHub REST API through its own `reqwest` adapter.
 - `eidosdb`: proceed to redb 4.x on Rust 1.94, with an explicit redb v2-to-v3
   on-disk migration path.
 - `aerogram`: proceed to `cargo-deny-action` 2.1.1. Its container bootstrap
